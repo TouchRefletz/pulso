@@ -1,0 +1,279 @@
+import { useEffect, useState } from 'react';
+import {
+  Archive,
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowUp,
+  ArrowUpToLine,
+  CalendarPlus,
+  ChevronRight,
+  Copy,
+  Layers,
+  Maximize2,
+  Pin,
+  Play,
+  Repeat,
+  Scissors,
+  Split,
+  Trash2,
+} from 'lucide-react';
+import type { TaskNode } from '../types';
+
+export interface MergeLaneCandidate {
+  id: string;
+  title: string;
+  swatch: string;
+}
+
+interface ContextMenuProps {
+  node: TaskNode;
+  x: number;
+  y: number;
+  mergeCandidates: MergeLaneCandidate[];
+  onClose: () => void;
+  onFocus: (nodeId: string) => void;
+  onStartPulse: (nodeId: string) => void;
+  onMoveOrder: (nodeId: string, dir: 'up' | 'down' | 'top' | 'bottom') => void;
+  onMergeIntoLane: (sourceId: string, targetId: string) => void;
+  onSeparateLane: (nodeId: string) => void;
+  onDuplicate: (nodeId: string) => void;
+  onSplitBlocks: (nodeId: string, count: number) => void;
+  onReschedule: (nodeId: string, days: number) => void;
+  onToggleKind: (nodeId: string) => void;
+  onTogglePin: (nodeId: string) => void;
+  onArchive: (nodeId: string) => void;
+  onDelete: (nodeId: string) => void;
+}
+
+export function ContextMenu({
+  node,
+  x,
+  y,
+  mergeCandidates,
+  onClose,
+  onFocus,
+  onStartPulse,
+  onMoveOrder,
+  onMergeIntoLane,
+  onSeparateLane,
+  onDuplicate,
+  onSplitBlocks,
+  onReschedule,
+  onToggleKind,
+  onTogglePin,
+  onArchive,
+  onDelete,
+}: ContextMenuProps) {
+  const [showMore, setShowMore] = useState(false);
+  const [showMergeList, setShowMergeList] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const left = Math.min(x, window.innerWidth - 246);
+  const top = Math.min(y, window.innerHeight - (showMore ? 380 : 280));
+
+  return (
+    <>
+      <div
+        className="popover-clickaway"
+        onClick={onClose}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+      />
+      <div
+        className="context-menu"
+        role="menu"
+        style={{ left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` }}
+      >
+        <div className="context-menu-header">{node.title}</div>
+
+        <div className="context-order-row" role="group" aria-label="Ordenar na timeline">
+          <span className="context-order-label">Ordem</span>
+          <div className="context-order-btns">
+            <button
+              type="button"
+              className="context-order-btn"
+              title="Enviar para o topo"
+              aria-label="Enviar para o topo"
+              onClick={() => {
+                onMoveOrder(node.id, 'top');
+                onClose();
+              }}
+            >
+              <ArrowUpToLine size={12} />
+            </button>
+            <button
+              type="button"
+              className="context-order-btn"
+              title="Subir 1 posição"
+              aria-label="Subir 1 posição"
+              onClick={() => onMoveOrder(node.id, 'up')}
+            >
+              <ArrowUp size={12} />
+            </button>
+            <button
+              type="button"
+              className="context-order-btn"
+              title="Descer 1 posição"
+              aria-label="Descer 1 posição"
+              onClick={() => onMoveOrder(node.id, 'down')}
+            >
+              <ArrowDown size={12} />
+            </button>
+            <button
+              type="button"
+              className="context-order-btn"
+              title="Enviar para o fim"
+              aria-label="Enviar para o fim"
+              onClick={() => {
+                onMoveOrder(node.id, 'bottom');
+                onClose();
+              }}
+            >
+              <ArrowDownToLine size={12} />
+            </button>
+          </div>
+        </div>
+
+        <button type="button" className="context-menu-item" onClick={() => { onFocus(node.id); onClose(); }}>
+          <Maximize2 size={13} />
+          <span>Focar timeline só nela</span>
+        </button>
+
+        <button type="button" className="context-menu-item" onClick={() => { onStartPulse(node.id); onClose(); }}>
+          <Play size={13} />
+          <span>Iniciar Modo Pulso</span>
+        </button>
+
+        {mergeCandidates.length > 0 && (
+          <>
+            <button
+              type="button"
+              className="advanced-toggle-btn in-menu"
+              aria-expanded={showMergeList}
+              onClick={() => setShowMergeList((v) => !v)}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <Layers size={13} />
+                Unir na linha de...
+              </span>
+              <ChevronRight size={13} className={`adv-chevron ${showMergeList ? 'open' : ''}`} />
+            </button>
+            {showMergeList && (
+              <div className="context-merge-list">
+                {mergeCandidates.map((cand) => (
+                  <button
+                    key={cand.id}
+                    type="button"
+                    className="context-menu-item compact"
+                    onClick={() => {
+                      onMergeIntoLane(node.id, cand.id);
+                      onClose();
+                    }}
+                  >
+                    <span className="popover-color-dot" style={{ backgroundColor: cand.swatch }} />
+                    <span className="context-merge-title">{cand.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {!node.soloRow && (
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={() => {
+              onSeparateLane(node.id);
+              onClose();
+            }}
+          >
+            <Split size={13} />
+            <span>Deixar em linha própria</span>
+          </button>
+        )}
+
+        <button type="button" className="context-menu-item" onClick={() => { onReschedule(node.id, 1); onClose(); }}>
+          <CalendarPlus size={13} />
+          <span>Estender +1 dia</span>
+        </button>
+
+        <button type="button" className="context-menu-item" onClick={() => { onToggleKind(node.id); onClose(); }}>
+          <Repeat size={13} />
+          <span>
+            {node.kind === 'continuous'
+              ? 'Converter para Prazo Único'
+              : 'Converter para Contínua'}
+          </span>
+        </button>
+
+        <div className="topbar-menu-divider" />
+
+        <button
+          type="button"
+          className="advanced-toggle-btn in-menu"
+          aria-expanded={showMore}
+          onClick={() => setShowMore((v) => !v)}
+        >
+          <span>Mais ações</span>
+          <ChevronRight size={13} className={`adv-chevron ${showMore ? 'open' : ''}`} />
+        </button>
+
+        {showMore && (
+          <div className="topbar-menu-advanced-group">
+            <button type="button" className="context-menu-item" onClick={() => { onDuplicate(node.id); onClose(); }}>
+              <Copy size={13} />
+              <span>Duplicar árvore</span>
+              <kbd className="menu-kbd">⌘D</kbd>
+            </button>
+
+            {node.kind === 'deadline' && (
+              <button type="button" className="context-menu-item" onClick={() => { onSplitBlocks(node.id, 3); onClose(); }}>
+                <Scissors size={13} />
+                <span>Fatiar prazo em 3 blocos</span>
+              </button>
+            )}
+
+            <button type="button" className="context-menu-item" onClick={() => { onReschedule(node.id, 7); onClose(); }}>
+              <CalendarPlus size={13} />
+              <span>Adiar +1 semana</span>
+            </button>
+
+            <button type="button" className="context-menu-item" onClick={() => { onTogglePin(node.id); onClose(); }}>
+              <Pin size={13} />
+              <span>{node.pinned ? 'Desafixar do topo' : 'Fixar no topo'}</span>
+            </button>
+
+            <button type="button" className="context-menu-item" onClick={() => { onArchive(node.id); onClose(); }}>
+              <Archive size={13} />
+              <span>Arquivar</span>
+            </button>
+          </div>
+        )}
+
+        <div className="topbar-menu-divider" />
+
+        <button
+          type="button"
+          className="context-menu-item danger"
+          onClick={() => {
+            onDelete(node.id);
+            onClose();
+          }}
+        >
+          <Trash2 size={13} />
+          <span>Excluir</span>
+        </button>
+      </div>
+    </>
+  );
+}

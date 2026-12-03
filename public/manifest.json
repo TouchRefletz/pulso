@@ -1,0 +1,19 @@
+{
+  "name": "Pulso — Horologia do Tempo",
+  "short_name": "Pulso",
+  "description": "Planejador visual anti-lista com timeline contínua, prazos únicos, recorrências, TickTick import e sincronização pessoal.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#08090d",
+  "theme_color": "#08090d",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,1660 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Archive,
+  ArrowDown,
+  ArrowUp,
+  CalendarPlus,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Diamond,
+  ExternalLink,
+  Eye,
+  Flame,
+  Layers,
+  Link2,
+  Maximize2,
+  Pencil,
+  Pin,
+  Play,
+  Plus,
+  Repeat,
+  Scissors,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  AnchorRect,
+  ColorTheme,
+  EnergyLevel,
+  PatternStyle,
+  RecurrenceFreq,
+  TaskKind,
+  TaskNode,
+  TaskPriority,
+  TaskStatus,
+  UrgencyModel,
+} from '../types';
+import {
+  COLOR_THEMES,
+  ENERGY_SPECS,
+  NUMERIC_UNIT_PRESETS,
+  PATTERN_STYLES,
+  PRIORITY_SPECS,
+  STATUS_SPECS,
+  URGENCY_MODELS,
+  buildContinuousUrgencyGradient,
+  buildCurvePolylinePoints,
+  buildUrgencyGradient,
+  formatFocusedDuration,
+  formatNumericValue,
+  getAdaptiveNumericPace,
+  getContinuousCycleUrgency,
+  getCurvePointAt,
+  getPatternBackgroundCss,
+  getSmartNumericSteps,
+  getTaskNowRatio,
+  getTaskProgress,
+  isTaskOverdue,
+} from '../utils/models';
+import {
+  computeStreakStats,
+  formatRecurrenceLabel,
+  getContinuousCycleRange,
+  toggleCycleCheckin,
+  toggleRestDate,
+} from '../utils/recurrence';
+import { parseMarkdownLite, toggleMarkdownCheckLine } from '../utils/markdownLite';
+import { addDays, addHours, diffHours, formatDurationHuman } from '../utils/time';
+
+interface AnchoredPopoverProps {
+  node: TaskNode;
+  allRootTasks: TaskNode[];
+  ancestorPath: TaskNode[];
+  nowAt: string;
+  anchorRect: AnchorRect;
+  autoFocusTitle?: boolean;
+  isPulsing: boolean;
+  onStartPulse: (nodeId: string) => void;
+  onMoveOrder?: (nodeId: string, dir: 'up' | 'down' | 'top' | 'bottom') => void;
+  onRescheduleNode: (nodeId: string, extraDays: number) => void;
+  onUpdate: (updated: TaskNode) => void;
+  onToggleDone: (nodeId: string) => void;
+  onDuplicate: (nodeId: string) => void;
+  onSplitBlocks: (nodeId: string, count: number) => void;
+  onSaveTemplate: (node: TaskNode) => void;
+  onDelete: (nodeId: string) => void;
+  onFocusNode: (nodeId: string) => void;
+  onSelectNode: (nodeId: string, rect: AnchorRect) => void;
+  onClose: () => void;
+}
+
+const WEEKDAY_BTNS = [
+  { d: 0, label: 'D' },
+  { d: 1, label: 'S' },
+  { d: 2, label: 'T' },
+  { d: 3, label: 'Q' },
+  { d: 4, label: 'Q' },
+  { d: 5, label: 'S' },
+  { d: 6, label: 'S' },
+];
+
+export function AnchoredPopover({
+  node,
+  allRootTasks,
+  ancestorPath,
+  nowAt,
+  anchorRect,
+  autoFocusTitle,
+  isPulsing,
+  onStartPulse,
+  onMoveOrder,
+  onRescheduleNode,
+  onUpdate,
+  onToggleDone,
+  onDuplicate,
+  onSplitBlocks,
+  onSaveTemplate,
+  onDelete,
+  onFocusNode,
+  onSelectNode,
+  onClose,
+}: AnchoredPopoverProps) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLInputElement | null>(null);
+  const notesRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingNotesCursorRef = useRef<number | null>(null);
+  const lastChecklistEnterRef = useRef<{ expectedVal: string; pos: number; ts: number } | null>(null);
+  const [newChildTitle, setNewChildTitle] = useState('');
+  const [customIncrement, setCustomIncrement] = useState('');
+  const [newTag, setNewTag] = useState('');
+  const [newLinkLabel, setNewLinkLabel] = useState('');
+  const [newLinkUrl, setNewLinkUrl] = useState('');
+  const [showLinkInput, setShowLinkInput] = useState(false);
+  const [previewNotes, setPreviewNotes] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [editingNumericConfig, setEditingNumericConfig] = useState(false);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+    origin: string;
+  }>({ top: 72, left: 24, maxHeight: 540, origin: 'top center' });
+
+  const parentNode = ancestorPath.length > 1 ? ancestorPath[ancestorPath.length - 2] : null;
+  const cardWidth = 392;
+
+  useEffect(() => {
+    setShowAdvanced(false);
+    setEditingNumericConfig(false);
+  }, [node.id]);
+
+  useLayoutEffect(() => {
+    if (pendingNotesCursorRef.current !== null && notesRef.current) {
+      const p = pendingNotesCursorRef.current;
+      pendingNotesCursorRef.current = null;
+      notesRef.current.setSelectionRange(p, p);
+    }
+  }, [node.notes]);
+
+  useEffect(() => {
+    if (autoFocusTitle) {
+      requestAnimationFrame(() => {
+        titleRef.current?.focus();
+        titleRef.current?.select();
+      });
+    }
+  }, [autoFocusTitle, node.id]);
+
+  useLayoutEffect(() => {
+    const computePosition = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const pad = 12;
+      const gap = 10;
+      const actualWidth = Math.min(cardWidth, vw - pad * 2);
+
+      const spaceBelow = vh - anchorRect.bottom - gap - pad;
+      const spaceAbove = anchorRect.top - gap - pad;
+
+      let top: number;
+      let maxHeight: number;
+      let originY = 'top';
+
+      if (spaceBelow >= 340 || spaceBelow >= spaceAbove) {
+        maxHeight = Math.max(260, Math.min(600, spaceBelow));
+        top = Math.min(anchorRect.bottom + gap, vh - maxHeight - pad);
+        originY = 'top';
+      } else {
+        maxHeight = Math.max(260, Math.min(600, spaceAbove));
+        const measuredH = Math.min(maxHeight, cardRef.current?.offsetHeight ?? maxHeight);
+        top = Math.max(pad, anchorRect.top - gap - measuredH);
+        originY = 'bottom';
+      }
+
+      const desiredLeft = anchorRect.clickX - actualWidth / 2;
+      const left = Math.max(pad, Math.min(vw - actualWidth - pad, desiredLeft));
+      const relX = Math.max(12, Math.min(actualWidth - 12, anchorRect.clickX - left));
+
+      setCoords({
+        top: Math.max(pad, top),
+        left,
+        maxHeight,
+        origin: `${Math.round(relX)}px ${originY}`,
+      });
+    };
+
+    computePosition();
+    window.addEventListener('resize', computePosition);
+    return () => window.removeEventListener('resize', computePosition);
+  }, [anchorRect, cardWidth, node.id, node.kind, node.children.length]);
+
+  const progress = getTaskProgress(node, nowAt);
+  const nowRatio = getTaskNowRatio(node, nowAt);
+  const overdue = isTaskOverdue(node, nowAt);
+  const cycleUrgency =
+    node.kind === 'continuous' ? getContinuousCycleUrgency(node, nowAt) : null;
+  const gradientBg =
+    node.kind === 'continuous'
+      ? buildContinuousUrgencyGradient(node, nowAt, nowRatio).background
+      : buildUrgencyGradient(node.color, node.urgencyModel, progress / 100, nowRatio);
+  const patternCss = getPatternBackgroundCss(node.pattern);
+  const theme = COLOR_THEMES[node.color];
+  const selectedModelSpec =
+    URGENCY_MODELS.find((m) => m.id === node.urgencyModel) ?? URGENCY_MODELS[0];
+  const curveRatio = cycleUrgency ? cycleUrgency.cycleRatio : nowRatio;
+  const curvePts = buildCurvePolylinePoints(
+    node.urgencyModel,
+    progress / 100,
+    curveRatio,
+    112,
+    40
+  );
+  const curveNowPt = getCurvePointAt(
+    node.urgencyModel,
+    curveRatio,
+    progress / 100,
+    curveRatio,
+    112,
+    40
+  );
+
+  const numericPace = node.mode === 'numeric' ? getAdaptiveNumericPace(node, nowAt) : null;
+  const streakStats = node.kind === 'continuous' ? computeStreakStats(node, nowAt) : null;
+  const cycleToday = node.kind === 'continuous' ? getContinuousCycleRange(node, nowAt) : null;
+
+  const updateField = <K extends keyof TaskNode>(key: K, value: TaskNode[K]) => {
+    onUpdate({ ...node, [key]: value });
+  };
+
+  const handleToggleKind = (nextKind: TaskKind) => {
+    if (nextKind === node.kind) return;
+    if (nextKind === 'continuous') {
+      onUpdate({
+        ...node,
+        kind: 'continuous',
+        isMilestone: false,
+        recurrence: node.recurrence ?? { freq: 'daily' },
+        completedDates: node.completedDates ?? [],
+        endAt: node.endAt <= addHours(node.startAt, 24) ? addDays(node.startAt, 21) : node.endAt,
+      });
+    } else {
+      onUpdate({ ...node, kind: 'deadline' });
+    }
+  };
+
+  const handleAddChild = (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newChildTitle.trim();
+    if (!title) return;
+
+    const totalHours = Math.max(2, diffHours(node.startAt, node.endAt));
+    const slotCount = Math.max(1, node.children.length + 1);
+    const slotHours = Math.max(1, Math.min(24, totalHours / Math.min(slotCount, 4)));
+    const idx = node.children.length;
+    const offsetH = Math.min(totalHours - slotHours, (idx * totalHours) / (slotCount + 0.5));
+    const childStart = addHours(node.startAt, Math.max(0, Math.round(offsetH)));
+    const childEnd = addHours(childStart, Math.max(1, Math.round(slotHours)));
+
+    const nextChild: TaskNode = {
+      id: `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      notes: '',
+      color: node.color,
+      pattern: node.pattern,
+      urgencyModel: 'linear',
+      mode: 'checklist',
+      kind: 'deadline',
+      done: false,
+      startAt: childStart,
+      endAt: childEnd > node.endAt ? node.endAt : childEnd,
+      children: [],
+    };
+
+    onUpdate({
+      ...node,
+      expanded: true,
+      children: [...node.children, nextChild],
+    });
+    setNewChildTitle('');
+  };
+
+  const handleNumericAdd = (delta: number) => {
+    if (!delta) return;
+    const prevVal = node.currentValue ?? 0;
+    const nextVal = Math.max(0, prevVal + delta);
+    const actualDelta = nextVal - prevVal;
+    if (actualDelta === 0) return;
+    const nextLogs = [
+      { id: `nl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`, date: nowAt, delta: actualDelta },
+      ...(node.numericLogs ?? []),
+    ].slice(0, 20);
+    onUpdate({
+      ...node,
+      currentValue: nextVal,
+      numericLogs: nextLogs,
+    });
+  };
+
+  const handleNumericRemoveLog = (logId: string) => {
+    const targetLog = (node.numericLogs ?? []).find((l) => l.id === logId);
+    if (!targetLog) return;
+    const nextVal = Math.max(0, (node.currentValue ?? 0) - targetLog.delta);
+    onUpdate({
+      ...node,
+      currentValue: nextVal,
+      numericLogs: (node.numericLogs ?? []).filter((l) => l.id !== logId),
+    });
+  };
+
+  const handleAddTag = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newTag.replace(/^#/, '').trim().toLowerCase();
+    if (!clean) return;
+    const current = new Set(node.tags ?? []);
+    current.add(clean);
+    updateField('tags', Array.from(current));
+    setNewTag('');
+  };
+
+  const handleAddLink = (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = newLinkUrl.trim();
+    if (!url) return;
+    const normalizedUrl = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    const label = newLinkLabel.trim() || normalizedUrl.replace(/^https?:\/\//i, '').split('/')[0];
+    updateField('links', [
+      ...(node.links ?? []),
+      { id: `lnk-${Date.now()}`, label, url: normalizedUrl },
+    ]);
+    setNewLinkLabel('');
+    setNewLinkUrl('');
+    setShowLinkInput(false);
+  };
+
+  const mdBlocks = previewNotes ? parseMarkdownLite(node.notes) : [];
+  const otherRootTasks = allRootTasks.filter((t) => t.id !== node.id && !t.archived);
+
+  return (
+    <>
+      <div className="popover-transparent-clickaway" onClick={onClose} />
+      <div
+        ref={cardRef}
+        className="anchored-popover"
+        role="dialog"
+        aria-modal="false"
+        aria-label={`Editar ${node.title}`}
+        style={{
+          top: `${coords.top}px`,
+          left: `${coords.left}px`,
+          maxHeight: `${coords.maxHeight}px`,
+          transformOrigin: coords.origin,
+        }}
+      >
+        {/* Top Action Strip */}
+        <div className="anchored-top-actions">
+          {parentNode ? (
+            <button
+              type="button"
+              className="anchored-parent-link"
+              onClick={() => onSelectNode(parentNode.id, anchorRect)}
+            >
+              <span
+                className="popover-color-dot"
+                style={{ backgroundColor: COLOR_THEMES[parentNode.color].swatch }}
+              />
+              <span>← {parentNode.title}</span>
+            </button>
+          ) : (
+            <div className="anchored-kind-pill-switch">
+              <button
+                type="button"
+                className={node.kind === 'deadline' ? 'active' : ''}
+                onClick={() => handleToggleKind('deadline')}
+                title="Fazer 1 vez até a data"
+              >
+                Prazo Único
+              </button>
+              <button
+                type="button"
+                className={node.kind === 'continuous' ? 'active' : ''}
+                onClick={() => handleToggleKind('continuous')}
+                title="Ritmo contínuo / recorrente"
+              >
+                <Repeat size={10} />
+                Contínua
+              </button>
+            </div>
+          )}
+
+          <div className="anchored-top-btns">
+            {!parentNode && onMoveOrder && (
+              <div className="anchored-order-mini" role="group" aria-label="Ordem vertical">
+                <button
+                  type="button"
+                  className="anchored-icon-mini"
+                  onClick={() => onMoveOrder(node.id, 'up')}
+                  title="Subir na timeline"
+                  aria-label="Subir na timeline"
+                >
+                  <ArrowUp size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="anchored-icon-mini"
+                  onClick={() => onMoveOrder(node.id, 'down')}
+                  title="Descer na timeline"
+                  aria-label="Descer na timeline"
+                >
+                  <ArrowDown size={12} />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className={`anchored-focus-btn pulse ${isPulsing ? 'active' : ''}`}
+              onClick={() => onStartPulse(node.id)}
+              title="Iniciar Modo Pulso"
+            >
+              <Play size={11} />
+              <span>{isPulsing ? 'Pulsando' : 'Pulso'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="anchored-focus-btn"
+              onClick={() => {
+                onClose();
+                onFocusNode(node.id);
+              }}
+              title="Abrir timeline fechada só nesta tarefa"
+            >
+              <Maximize2 size={11} />
+              <span>Focar</span>
+            </button>
+
+            <button type="button" className="card-close-btn" onClick={onClose} aria-label="Fechar">
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div className="anchored-scroll-body">
+          {/* Notion Title + Leaf Check */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {node.kind === 'deadline' && node.children.length === 0 && node.mode === 'checklist' && (
+              <button
+                type="button"
+                className={`trello-checkbox ${node.done ? 'checked' : ''}`}
+                style={
+                  node.done
+                    ? { backgroundColor: theme.swatch, borderColor: theme.swatch }
+                    : undefined
+                }
+                onClick={() => onToggleDone(node.id)}
+                aria-label={node.done ? 'Desmarcar' : 'Concluir'}
+              >
+                {node.done && <Check size={12} />}
+              </button>
+            )}
+            <input
+              ref={titleRef}
+              type="text"
+              className="notion-title-input"
+              value={node.title}
+              placeholder="Nome da tarefa..."
+              onChange={(e) => updateField('title', e.target.value)}
+            />
+          </div>
+
+          {/* Continuous Check-in & Streak Telemetry */}
+          {node.kind === 'continuous' && streakStats && cycleToday && (
+            <div className="continuous-cycle-card">
+              <div className="continuous-cycle-top">
+                <div className="continuous-streak-badges tabular-nums">
+                  <span className="streak-pill hot">
+                    <Flame size={12} />
+                    <strong>{streakStats.currentStreak}d</strong> seq.
+                  </span>
+                  <span className="streak-pill">Recorde: {streakStats.bestStreak}d</span>
+                  <span className="streak-pill">
+                    {streakStats.scheduled30dCount > 0 || streakStats.totalCheckins > 0
+                      ? `${streakStats.consistency30d}% (30d)`
+                      : 'Próx. ciclo'}
+                  </span>
+                </div>
+
+                <div className="continuous-today-btns">
+                  <button
+                    type="button"
+                    className={`cycle-checkin-btn ${cycleToday.isDoneToday ? 'done' : ''}`}
+                    style={
+                      cycleToday.isDoneToday
+                        ? { backgroundColor: theme.swatch, borderColor: theme.swatch, color: '#fff' }
+                        : undefined
+                    }
+                    onClick={() => onUpdate(toggleCycleCheckin(node, nowAt))}
+                  >
+                    <Check size={12} />
+                    <span>{cycleToday.isDoneToday ? 'Feito hoje' : 'Check-in hoje'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`cycle-rest-btn ${cycleToday.isRestToday ? 'active' : ''}`}
+                    onClick={() => onUpdate(toggleRestDate(node, nowAt))}
+                    title="Marcar dia de folga sem quebrar seu streak"
+                  >
+                    Folga
+                  </button>
+                </div>
+              </div>
+
+              {cycleUrgency && (
+                <div className={`continuous-priority-pill state-${cycleUrgency.state}`}>
+                  <span
+                    className="priority-live-dot"
+                    style={{
+                      backgroundColor:
+                        cycleUrgency.state === 'pending_today'
+                          ? theme.swatch
+                          : cycleUrgency.state === 'done_today'
+                          ? 'var(--apple-green)'
+                          : 'var(--text-muted)',
+                      opacity: cycleUrgency.state === 'pending_today' ? 0.5 + cycleUrgency.urgency * 0.5 : 0.85,
+                    }}
+                  />
+                  <span>{cycleUrgency.label}</span>
+                </div>
+              )}
+
+              <div className="continuous-recurrence-row">
+                <select
+                  className="apple-small-select"
+                  value={node.recurrence?.freq ?? 'daily'}
+                  onChange={(e) =>
+                    updateField('recurrence', {
+                      ...(node.recurrence ?? {}),
+                      freq: e.target.value as RecurrenceFreq,
+                      daysOfWeek: node.recurrence?.daysOfWeek ?? [1, 3, 5],
+                      interval: node.recurrence?.interval ?? 2,
+                      timesPerWeek: node.recurrence?.timesPerWeek ?? 3,
+                      dayOfMonth: node.recurrence?.dayOfMonth ?? 1,
+                    })
+                  }
+                >
+                  <option value="daily">Todos os dias</option>
+                  <option value="weekdays">Dias úteis (Seg–Sex)</option>
+                  <option value="weekly_days">Dias da semana</option>
+                  <option value="interval">A cada N dias</option>
+                  <option value="times_per_week">X vezes por semana</option>
+                  <option value="monthly">Mensal (dia fixo)</option>
+                </select>
+
+                {node.recurrence?.freq === 'weekly_days' && (
+                  <div className="weekday-chip-group">
+                    {WEEKDAY_BTNS.map((wb) => {
+                      const active = (node.recurrence?.daysOfWeek ?? [1, 3, 5]).includes(wb.d);
+                      return (
+                        <button
+                          key={wb.d}
+                          type="button"
+                          className={`weekday-mini-btn ${active ? 'active' : ''}`}
+                          onClick={() => {
+                            const curr = new Set(node.recurrence?.daysOfWeek ?? [1, 3, 5]);
+                            if (curr.has(wb.d) && curr.size > 1) curr.delete(wb.d);
+                            else curr.add(wb.d);
+                            updateField('recurrence', {
+                              ...node.recurrence!,
+                              daysOfWeek: Array.from(curr).sort(),
+                            });
+                          }}
+                        >
+                          {wb.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {node.recurrence?.freq === 'interval' && (
+                  <input
+                    type="number"
+                    min={1}
+                    max={90}
+                    className="apple-small-input tabular-nums"
+                    style={{ width: 64 }}
+                    value={node.recurrence.interval ?? 2}
+                    onChange={(e) =>
+                      updateField('recurrence', {
+                        ...node.recurrence!,
+                        interval: Math.max(1, Number(e.target.value) || 2),
+                      })
+                    }
+                  />
+                )}
+
+                {node.recurrence?.freq === 'times_per_week' && (
+                  <input
+                    type="number"
+                    min={1}
+                    max={7}
+                    className="apple-small-input tabular-nums"
+                    style={{ width: 64 }}
+                    value={node.recurrence.timesPerWeek ?? 3}
+                    onChange={(e) =>
+                      updateField('recurrence', {
+                        ...node.recurrence!,
+                        timesPerWeek: Math.max(1, Math.min(7, Number(e.target.value) || 3)),
+                      })
+                    }
+                  />
+                )}
+
+                {node.recurrence?.freq === 'monthly' && (
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    className="apple-small-input tabular-nums"
+                    style={{ width: 64 }}
+                    value={node.recurrence.dayOfMonth ?? 1}
+                    onChange={(e) =>
+                      updateField('recurrence', {
+                        ...node.recurrence!,
+                        dayOfMonth: Math.max(1, Math.min(31, Number(e.target.value) || 1)),
+                      })
+                    }
+                  />
+                )}
+
+                <span className="recurrence-summary-label">
+                  {formatRecurrenceLabel(node.recurrence)}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Guilt-free Overdue Banner */}
+          {overdue && (
+            <div className="overdue-rescue-banner">
+              <span>Prazo encerrado. Reajustar sem culpa:</span>
+              <div className="overdue-rescue-actions">
+                <button type="button" className="overdue-chip-btn" onClick={() => onRescheduleNode(node.id, 1)}>
+                  <CalendarPlus size={11} /> +1d
+                </button>
+                <button type="button" className="overdue-chip-btn" onClick={() => onRescheduleNode(node.id, 3)}>
+                  +3d
+                </button>
+                <button type="button" className="overdue-chip-btn" onClick={() => onRescheduleNode(node.id, 7)}>
+                  +7d
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Essential Properties: Janela & Cor */}
+          <div className="notion-props">
+            <div className="notion-prop-row">
+              <span className="notion-prop-label">Janela</span>
+              <div className="schedule-inputs-wrap">
+                <input
+                  type="datetime-local"
+                  className="apple-datetime-input"
+                  value={node.startAt}
+                  onChange={(e) => {
+                    const nextStart = e.target.value;
+                    if (!nextStart) return;
+                    const nextEnd =
+                      node.endAt <= nextStart ? addHours(nextStart, 1) : node.endAt;
+                    onUpdate({ ...node, inbox: false, startAt: nextStart, endAt: nextEnd });
+                  }}
+                />
+                <span className="schedule-arrow">→</span>
+                <input
+                  type="datetime-local"
+                  className="apple-datetime-input"
+                  min={node.startAt}
+                  value={node.endAt}
+                  onChange={(e) => {
+                    const nextEnd = e.target.value;
+                    if (!nextEnd) return;
+                    onUpdate({ ...node, inbox: false, endAt: nextEnd < node.startAt ? node.startAt : nextEnd });
+                  }}
+                />
+                <span className="duration-pill tabular-nums">
+                  {formatDurationHuman(node.startAt, node.endAt)}
+                </span>
+              </div>
+            </div>
+
+            <div className="notion-prop-row">
+              <span className="notion-prop-label">Cor</span>
+              <div className="color-dots-row">
+                {(Object.keys(COLOR_THEMES) as ColorTheme[]).map((cKey) => {
+                  const spec = COLOR_THEMES[cKey];
+                  return (
+                    <button
+                      key={cKey}
+                      type="button"
+                      className={`apple-color-dot ${node.color === cKey ? 'active' : ''}`}
+                      style={{ backgroundColor: spec.swatch }}
+                      title={spec.label}
+                      aria-label={spec.label}
+                      onClick={() => updateField('color', cKey)}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Subtasks / Numeric Section */}
+          <div className="card-section">
+            <div className="card-section-header">
+              <span className="card-section-title">
+                {node.mode === 'checklist'
+                  ? `Subtarefas (${node.children.filter((c) => getTaskProgress(c, nowAt) === 100).length}/${node.children.length})`
+                  : 'Meta numérica'}
+              </span>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {node.mode === 'checklist' && node.kind === 'deadline' && (
+                  <button
+                    type="button"
+                    className="details-visibility-pill"
+                    onClick={() => onSplitBlocks(node.id, 3)}
+                    title="Fatiar prazo em 3 blocos iguais"
+                  >
+                    <Scissors size={11} />
+                    <span>Fatiar 3x</span>
+                  </button>
+                )}
+
+                {node.mode === 'checklist' && (
+                  <button
+                    type="button"
+                    className="details-visibility-pill"
+                    onClick={() => updateField('expanded', !node.expanded)}
+                  >
+                    {node.expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    <span>{node.expanded ? 'Details abertos' : 'Recolhido'}</span>
+                  </button>
+                )}
+
+                <div className="mode-mini-switch">
+                  <button
+                    type="button"
+                    className={node.mode === 'checklist' ? 'active' : ''}
+                    onClick={() => updateField('mode', 'checklist')}
+                  >
+                    Etapas
+                  </button>
+                  <button
+                    type="button"
+                    className={node.mode === 'numeric' ? 'active' : ''}
+                    onClick={() => {
+                      setEditingNumericConfig(true);
+                      onUpdate({
+                        ...node,
+                        mode: 'numeric',
+                        targetValue: node.targetValue ?? 100,
+                        currentValue: node.currentValue ?? 0,
+                        unit: node.unit ?? 'un',
+                      });
+                    }}
+                  >
+                    Numérica
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {node.mode === 'checklist' ? (
+              <div className="trello-checklist">
+                {node.children.map((child) => {
+                  const cProg = getTaskProgress(child, nowAt);
+                  const cDone = child.children.length > 0 ? cProg === 100 : child.done;
+                  return (
+                    <div key={child.id} className={`trello-check-row ${cDone ? 'done' : ''}`}>
+                      <button
+                        type="button"
+                        className={`trello-checkbox ${cDone ? 'checked' : ''}`}
+                        style={
+                          cDone
+                            ? { backgroundColor: theme.swatch, borderColor: theme.swatch }
+                            : undefined
+                        }
+                        onClick={() => onToggleDone(child.id)}
+                        aria-label={cDone ? `Desmarcar ${child.title}` : `Concluir ${child.title}`}
+                      >
+                        {cDone && <Check size={12} />}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="trello-child-open-btn"
+                        onClick={() => onSelectNode(child.id, anchorRect)}
+                        title="Abrir detalhes desta mini-tarefa"
+                      >
+                        <span className="trello-child-title">{child.title}</span>
+                        {child.children.length > 0 && (
+                          <span className="trello-child-count tabular-nums">
+                            {cProg}% · {child.children.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="trello-check-del"
+                        aria-label={`Remover ${child.title}`}
+                        onClick={() =>
+                          updateField(
+                            'children',
+                            node.children.filter((c) => c.id !== child.id)
+                          )
+                        }
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  );
+                })}
+
+                <form className="trello-add-sub-form" onSubmit={handleAddChild}>
+                  <Plus size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                  <input
+                    type="text"
+                    className="trello-add-sub-input"
+                    placeholder="Adicionar mini-tarefa na timeline..."
+                    value={newChildTitle}
+                    onChange={(e) => setNewChildTitle(e.target.value)}
+                  />
+                  {newChildTitle.trim() && (
+                    <button type="submit" className="trello-add-sub-btn">
+                      Add
+                    </button>
+                  )}
+                </form>
+              </div>
+            ) : (() => {
+              const targetVal = node.targetValue ?? 100;
+              const currentVal = node.currentValue ?? 0;
+              const { dailyStep, quickSteps } = getSmartNumericSteps(
+                targetVal,
+                numericPace?.perDay ?? 1
+              );
+
+              return (
+                <div className="numeric-editor-box">
+                  {/* A. Visual Progress Summary */}
+                  <div className="numeric-hero-card">
+                    <div className="numeric-hero-top">
+                      <div className="numeric-hero-numbers tabular-nums">
+                        <strong className="numeric-hero-value">
+                          {formatNumericValue(currentVal, node.unit)}
+                        </strong>
+                        <span className="numeric-hero-target">
+                          de {formatNumericValue(targetVal, node.unit)}
+                        </span>
+                      </div>
+
+                      <div className="numeric-hero-right">
+                        <span
+                          className="numeric-hero-pct tabular-nums"
+                          style={{ color: theme.swatch }}
+                        >
+                          {progress}%
+                        </span>
+                        <button
+                          type="button"
+                          className={`details-visibility-pill ${editingNumericConfig ? 'active' : ''}`}
+                          onClick={() => setEditingNumericConfig((v) => !v)}
+                        >
+                          {editingNumericConfig ? 'Ocultar meta' : 'Editar meta'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="numeric-progress-track">
+                      <div
+                        className="numeric-progress-fill"
+                        style={{
+                          width: `${Math.min(100, progress)}%`,
+                          backgroundColor: theme.swatch,
+                        }}
+                      />
+                    </div>
+
+                    {numericPace && (
+                      <div className="numeric-pace-caption tabular-nums">
+                        {numericPace.remaining > 0 ? (
+                          <span>
+                            Faltam{' '}
+                            <strong>{formatNumericValue(numericPace.remaining, node.unit)}</strong> ·
+                            ritmo ideal:{' '}
+                            <strong>{formatNumericValue(numericPace.perDay, node.unit)}/dia</strong>{' '}
+                            ({numericPace.daysLeft}d)
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--apple-green)', fontWeight: 600 }}>
+                            ✓ Meta concluída!
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* B. 1-Click Action Row + Explicit Form */}
+                  <div className="numeric-actions-stack">
+                    <div className="numeric-quick-row">
+                      {numericPace && numericPace.remaining > 0 && (
+                        <button
+                          type="button"
+                          className="numeric-daily-cta tabular-nums"
+                          style={{
+                            borderColor: `rgba(${theme.highlightRgb.join(',')}, 0.55)`,
+                            background: `rgba(${theme.rgb.join(',')}, 0.24)`,
+                          }}
+                          onClick={() => handleNumericAdd(dailyStep)}
+                          title="Registrar avanço sugerido para hoje"
+                        >
+                          <Plus size={12} />
+                          <span>{formatNumericValue(dailyStep, node.unit)} (hoje)</span>
+                        </button>
+                      )}
+
+                      {quickSteps.map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          className="numeric-inc-btn tabular-nums"
+                          onClick={() => handleNumericAdd(amt)}
+                        >
+                          +{amt}
+                        </button>
+                      ))}
+                    </div>
+
+                    <form
+                      className="numeric-custom-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const v = Number(customIncrement);
+                        if (v > 0) {
+                          handleNumericAdd(v);
+                          setCustomIncrement('');
+                        }
+                      }}
+                    >
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        placeholder="Outro valor..."
+                        className="numeric-custom-input wide tabular-nums"
+                        value={customIncrement}
+                        onChange={(e) => setCustomIncrement(e.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        className="numeric-submit-btn"
+                        disabled={!customIncrement || Number(customIncrement) <= 0}
+                      >
+                        + Somar
+                      </button>
+                      <button
+                        type="button"
+                        className="numeric-sub-btn tabular-nums"
+                        title={
+                          customIncrement && Number(customIncrement) > 0
+                            ? `Subtrair ${customIncrement}`
+                            : `Subtrair ${quickSteps[0]}`
+                        }
+                        onClick={() => {
+                          const v = Number(customIncrement);
+                          if (v > 0) {
+                            handleNumericAdd(-v);
+                            setCustomIncrement('');
+                          } else {
+                            handleNumericAdd(-quickSteps[0]);
+                          }
+                        }}
+                      >
+                        −{customIncrement && Number(customIncrement) > 0 ? customIncrement : quickSteps[0]}
+                      </button>
+                    </form>
+                  </div>
+
+                  {/* C. Collapsible Goal Setup */}
+                  {editingNumericConfig && (
+                    <div className="numeric-config-panel">
+                      <div className="numeric-inputs-grid">
+                        <label className="numeric-field">
+                          <span>Meta total</span>
+                          <input
+                            type="number"
+                            min="1"
+                            step="any"
+                            className="apple-small-input tabular-nums"
+                            value={node.targetValue ?? 100}
+                            onChange={(e) =>
+                              updateField('targetValue', Math.max(1, Number(e.target.value) || 1))
+                            }
+                          />
+                        </label>
+                        <label className="numeric-field">
+                          <span>Valor atual</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            className="apple-small-input tabular-nums"
+                            value={node.currentValue ?? 0}
+                            onChange={(e) =>
+                              updateField('currentValue', Math.max(0, Number(e.target.value) || 0))
+                            }
+                          />
+                        </label>
+                        <label className="numeric-field">
+                          <span>Unidade</span>
+                          <input
+                            type="text"
+                            className="apple-small-input"
+                            value={node.unit ?? ''}
+                            placeholder="R$, páginas..."
+                            onChange={(e) => updateField('unit', e.target.value)}
+                          />
+                        </label>
+                      </div>
+
+                      <div className="numeric-unit-presets">
+                        {NUMERIC_UNIT_PRESETS.map((presetUnit) => (
+                          <button
+                            key={presetUnit}
+                            type="button"
+                            className={`numeric-unit-chip ${(node.unit ?? '') === presetUnit ? 'active' : ''}`}
+                            onClick={() => updateField('unit', presetUnit)}
+                          >
+                            {presetUnit}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* D. Undoable Recent Logs */}
+                  {(node.numericLogs ?? []).length > 0 && (
+                    <div className="numeric-logs-list">
+                      {(node.numericLogs ?? []).slice(0, 4).map((l) => (
+                        <div key={l.id} className="numeric-log-item tabular-nums">
+                          <span className={l.delta < 0 ? 'neg' : 'pos'}>
+                            {l.delta >= 0
+                              ? `+${formatNumericValue(l.delta, node.unit)}`
+                              : `−${formatNumericValue(Math.abs(l.delta), node.unit)}`}
+                          </span>
+                          <span className="numeric-log-date">{l.date.slice(5, 16).replace('T', ' ')}</span>
+                          <button
+                            type="button"
+                            className="numeric-log-undo"
+                            title="Desfazer este registro"
+                            aria-label="Desfazer registro"
+                            onClick={() => handleNumericRemoveLog(l.id)}
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Markdown Notes (supports [] checklists, headings, bold, code, links) */}
+          <div className="card-section">
+            <div className="card-section-header">
+              <span className="card-section-title">Notas</span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <button
+                  type="button"
+                  className="details-visibility-pill"
+                  title="Inserir item de checklist []"
+                  onClick={() => {
+                    const base = node.notes || '';
+                    const nextNotes = base.trim()
+                      ? `${base.replace(/\n+$/, '')}\n[] `
+                      : '[] ';
+                    updateField('notes', nextNotes);
+                    setPreviewNotes(false);
+                  }}
+                >
+                  <Plus size={11} />
+                  <span>Checklist []</span>
+                </button>
+                <button
+                  type="button"
+                  className="details-visibility-pill"
+                  onClick={() => setPreviewNotes((v) => !v)}
+                >
+                  {previewNotes ? <Pencil size={11} /> : <Eye size={11} />}
+                  <span>{previewNotes ? 'Editar' : 'Visualizar'}</span>
+                </button>
+              </div>
+            </div>
+            {previewNotes ? (
+              <div className="markdown-preview-box">
+                {mdBlocks.length === 0 || !node.notes.trim() ? (
+                  <span style={{ color: 'var(--text-muted)' }}>Sem notas ainda.</span>
+                ) : (
+                  mdBlocks.map((b, i) =>
+                    b.kind === 'check' ? (
+                      <label key={i} className={`md-check-line ${b.checked ? 'done' : ''}`}>
+                        <button
+                          type="button"
+                          className={`md-check-box ${b.checked ? 'checked' : ''}`}
+                          style={
+                            b.checked
+                              ? { backgroundColor: theme.swatch, borderColor: theme.swatch }
+                              : undefined
+                          }
+                          aria-label={b.checked ? 'Desmarcar item' : 'Marcar item'}
+                          onClick={() =>
+                            updateField('notes', toggleMarkdownCheckLine(node.notes, b.lineIndex))
+                          }
+                        >
+                          {b.checked && <Check size={10} />}
+                        </button>
+                        <span className="md-check-text">
+                          {b.segments.map((seg, j) =>
+                            seg.href ? (
+                              <a key={j} href={seg.href} target="_blank" rel="noreferrer">
+                                {seg.text}
+                              </a>
+                            ) : seg.code ? (
+                              <code key={j}>{seg.text}</code>
+                            ) : seg.bold ? (
+                              <strong key={j}>{seg.text}</strong>
+                            ) : (
+                              <span key={j}>{seg.text}</span>
+                            )
+                          )}
+                        </span>
+                      </label>
+                    ) : (
+                      <div key={i} className={`md-line md-${b.kind}`}>
+                        {b.segments.map((seg, j) =>
+                          seg.href ? (
+                            <a key={j} href={seg.href} target="_blank" rel="noreferrer">
+                              {seg.text}
+                            </a>
+                          ) : seg.code ? (
+                            <code key={j}>{seg.text}</code>
+                          ) : seg.bold ? (
+                            <strong key={j}>{seg.text}</strong>
+                          ) : (
+                            <span key={j}>{seg.text}</span>
+                          )
+                        )}
+                      </div>
+                    )
+                  )
+                )}
+              </div>
+            ) : (
+              <textarea
+                ref={notesRef}
+                rows={3}
+                className="notion-notes-area"
+                placeholder="Suporta [] checklist, # Título, **negrito**, `código`, [link](url)..."
+                value={node.notes}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  const guard = lastChecklistEnterRef.current;
+                  if (guard && Date.now() - guard.ts < 120) {
+                    lastChecklistEnterRef.current = null;
+                    if (
+                      raw ===
+                      `${guard.expectedVal.slice(0, guard.pos)}\n${guard.expectedVal.slice(guard.pos)}`
+                    ) {
+                      pendingNotesCursorRef.current = guard.pos;
+                      updateField('notes', guard.expectedVal);
+                      return;
+                    }
+                  }
+                  updateField('notes', raw);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    const ta = e.currentTarget;
+                    const pos = ta.selectionStart ?? 0;
+                    const endPos = ta.selectionEnd ?? pos;
+                    const val = ta.value;
+                    const lineStart = val.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+                    const currentLine = val.slice(lineStart, pos);
+                    const chk = currentLine.match(/^(\s*(?:[-*]\s+)?)\[(?:\s*|[xX])\]\s*(.*)$/);
+                    if (chk) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!chk[2].trim()) {
+                        const nextVal = `${val.slice(0, lineStart)}${val.slice(endPos)}`;
+                        pendingNotesCursorRef.current = lineStart;
+                        lastChecklistEnterRef.current = { expectedVal: nextVal, pos: lineStart, ts: Date.now() };
+                        updateField('notes', nextVal);
+                      } else {
+                        const prefix = `${chk[1]}[] `;
+                        const nextVal = `${val.slice(0, pos)}\n${prefix}${val.slice(endPos)}`;
+                        const nextPos = pos + 1 + prefix.length;
+                        pendingNotesCursorRef.current = nextPos;
+                        lastChecklistEnterRef.current = { expectedVal: nextVal, pos: nextPos, ts: Date.now() };
+                        updateField('notes', nextVal);
+                      }
+                    }
+                  }
+                }}
+              />
+            )}
+          </div>
+
+          {/* Progressive Disclosure: Avançado (Curva, Padrão, Meta, Tags, Links & Ações) */}
+          <button
+            type="button"
+            className="advanced-toggle-btn"
+            aria-expanded={showAdvanced}
+            onClick={() => setShowAdvanced((v) => !v)}
+          >
+            <span>Avançado (curva, padrão, tags, links, ações)</span>
+            <ChevronRight size={13} className={`adv-chevron ${showAdvanced ? 'open' : ''}`} />
+          </button>
+
+          {showAdvanced && (
+            <div className="advanced-section-body popover-adv">
+              {/* Live Preview Bar */}
+              <div
+                className="card-preview-bar"
+                style={{
+                  background: gradientBg,
+                  borderColor: `rgba(${theme.highlightRgb.join(',')}, 0.34)`,
+                }}
+              >
+                <div
+                  className={`bar-pattern-fill ${node.pattern === 'solid' ? 'is-solid' : ''} ${
+                    progress > 0 ? 'has-progress' : ''
+                  }`}
+                  style={{ width: `${progress}%` }}
+                >
+                  {node.pattern !== 'solid' && (
+                    <div
+                      className="bar-pattern-texture"
+                      style={{
+                        backgroundImage: patternCss.backgroundImage,
+                        backgroundSize: patternCss.backgroundSize,
+                      }}
+                    />
+                  )}
+                  {progress > 0 && progress < 100 && <div className="bar-progress-seam" />}
+                </div>
+                <span className="card-preview-name">{node.title || 'Sem título'}</span>
+                <span className="card-preview-pct tabular-nums">{progress}%</span>
+              </div>
+
+              <div className="notion-props">
+                {/* Space + Priority + Status + Marco */}
+                <div className="notion-prop-row">
+                  <span className="notion-prop-label">Meta</span>
+                  <div className="meta-trio-row">
+                    <input
+                      type="text"
+                      className="apple-small-input"
+                      style={{ flex: 1, minWidth: 80 }}
+                      placeholder="Espaço (ex: Estudos)"
+                      value={node.space ?? ''}
+                      onChange={(e) => updateField('space', e.target.value)}
+                    />
+                    <select
+                      className="apple-small-select"
+                      value={node.priority ?? 3}
+                      onChange={(e) => updateField('priority', Number(e.target.value) as TaskPriority)}
+                    >
+                      {PRIORITY_SPECS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.short} · {p.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="apple-small-select"
+                      value={node.status ?? 'todo'}
+                      onChange={(e) => updateField('status', e.target.value as TaskStatus)}
+                    >
+                      {STATUS_SPECS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Tags */}
+                <div className="notion-prop-row">
+                  <span className="notion-prop-label">Tags</span>
+                  <div className="tags-editor-wrap">
+                    {(node.tags ?? []).map((t) => (
+                      <span key={t} className="tag-pill">
+                        #{t}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateField(
+                              'tags',
+                              (node.tags ?? []).filter((x) => x !== t)
+                            )
+                          }
+                        >
+                          <X size={10} />
+                        </button>
+                      </span>
+                    ))}
+                    <form onSubmit={handleAddTag} style={{ display: 'inline-flex' }}>
+                      <input
+                        type="text"
+                        className="tag-inline-input"
+                        placeholder="+ tag"
+                        value={newTag}
+                        onChange={(e) => setNewTag(e.target.value)}
+                      />
+                    </form>
+                  </div>
+                </div>
+
+                {/* Energy + Trigger */}
+                <div className="notion-prop-row">
+                  <span className="notion-prop-label">Energia</span>
+                  <div className="energy-trigger-stack">
+                    <div className="energy-pills-row">
+                      {ENERGY_SPECS.map((spec) => (
+                        <button
+                          key={spec.id}
+                          type="button"
+                          className={`energy-pill ${(node.energy ?? 'medium') === spec.id ? 'active' : ''}`}
+                          onClick={() => updateField('energy', spec.id as EnergyLevel)}
+                          title={spec.description}
+                        >
+                          {spec.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      className="trigger-inline-input"
+                      placeholder="Gatilho de 2 min (ex: Abrir editor às 14h)"
+                      value={node.trigger ?? ''}
+                      onChange={(e) => updateField('trigger', e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {/* Estimate vs Actual + Reminder */}
+                <div className="notion-prop-row">
+                  <span className="notion-prop-label">Tempo</span>
+                  <div className="time-calibration-row">
+                    <label className="time-est-label">
+                      <span>Est. (min)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        className="apple-small-input tabular-nums"
+                        style={{ width: 64 }}
+                        value={node.estimatedMinutes ?? ''}
+                        placeholder="60"
+                        onChange={(e) =>
+                          updateField(
+                            'estimatedMinutes',
+                            e.target.value ? Math.max(0, Number(e.target.value)) : undefined
+                          )
+                        }
+                      />
+                    </label>
+                    <span className="time-actual-pill tabular-nums">
+                      Real: {formatFocusedDuration(node.focusedMinutes)}
+                    </span>
+                    <select
+                      className="apple-small-select"
+                      value={node.reminder?.offsetMinutes ?? -1}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        updateField('reminder', v >= 0 ? { offsetMinutes: v } : undefined);
+                      }}
+                    >
+                      <option value={-1}>Sem lembrete</option>
+                      <option value={0}>Na hora</option>
+                      <option value={15}>15m antes</option>
+                      <option value={60}>1h antes</option>
+                      <option value={1440}>1d antes</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Dependency */}
+                {!parentNode && otherRootTasks.length > 0 && (
+                  <div className="notion-prop-row">
+                    <span className="notion-prop-label">Depende</span>
+                    <select
+                      className="apple-small-select"
+                      value={node.dependsOn?.[0] ?? ''}
+                      onChange={(e) =>
+                        updateField('dependsOn', e.target.value ? [e.target.value] : [])
+                      }
+                    >
+                      <option value="">Sem bloqueio</option>
+                      {otherRootTasks.map((other) => (
+                        <option key={other.id} value={other.id}>
+                          Após: {other.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Pattern */}
+                <div className="notion-prop-row">
+                  <span className="notion-prop-label">Padrão</span>
+                  <div className="pattern-picker-row">
+                    {PATTERN_STYLES.map((p) => {
+                      const pCss = getPatternBackgroundCss(p.id);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className={`pattern-chip-btn ${node.pattern === p.id ? 'active' : ''}`}
+                          onClick={() => updateField('pattern', p.id as PatternStyle)}
+                        >
+                          <span
+                            className="pattern-swatch"
+                            style={{
+                              backgroundColor: `rgba(${theme.rgb.join(',')}, 0.52)`,
+                              backgroundImage: pCss.backgroundImage,
+                              backgroundSize: pCss.backgroundSize,
+                            }}
+                          />
+                          <span>{p.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Urgency Curve */}
+                <div className="notion-prop-row align-top">
+                  <span className="notion-prop-label" style={{ paddingTop: 5 }}>
+                    Curva
+                  </span>
+                  <div className="urgency-model-panel">
+                    <div className="urgency-pills-wrap">
+                      {URGENCY_MODELS.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={`urgency-model-pill ${node.urgencyModel === m.id ? 'active' : ''}`}
+                          onClick={() => updateField('urgencyModel', m.id as UrgencyModel)}
+                        >
+                          {m.name}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="urgency-curve-box">
+                      <svg
+                        width="112"
+                        height="40"
+                        viewBox="0 0 112 40"
+                        className="urgency-curve-svg"
+                        aria-hidden="true"
+                      >
+                        <line x1="4" y1="35" x2="108" y2="35" stroke="rgba(255,255,255,0.1)" strokeWidth="1" />
+                        <polyline
+                          fill="none"
+                          stroke={theme.swatch}
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          points={curvePts}
+                        />
+                        <line
+                          x1={curveNowPt.x}
+                          y1="4"
+                          x2={curveNowPt.x}
+                          y2="36"
+                          stroke="rgba(255, 69, 58, 0.55)"
+                          strokeWidth="1"
+                          strokeDasharray="2 2"
+                        />
+                        <circle cx={curveNowPt.x} cy={curveNowPt.y} r="3" fill="#ffffff" stroke={theme.swatch} strokeWidth="1.5" />
+                      </svg>
+                      <div className="urgency-curve-meta">
+                        <div className="urgency-science-title">{selectedModelSpec.science}</div>
+                        <div className="urgency-science-desc">
+                          {node.kind === 'continuous'
+                            ? 'Em tarefas contínuas, a curva controla como a prioridade sobe ao longo de cada ciclo diário.'
+                            : selectedModelSpec.description}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Links */}
+              <div className="card-section" style={{ paddingTop: 8 }}>
+                <div className="card-section-header">
+                  <span className="card-section-title">Links ({(node.links ?? []).length})</span>
+                  <button
+                    type="button"
+                    className="details-visibility-pill"
+                    onClick={() => setShowLinkInput((v) => !v)}
+                  >
+                    <Link2 size={11} />
+                    <span>+ Link</span>
+                  </button>
+                </div>
+                {(node.links ?? []).length > 0 && (
+                  <div className="links-chip-list">
+                    {(node.links ?? []).map((lnk) => (
+                      <div key={lnk.id} className="link-chip-item">
+                        <a href={lnk.url} target="_blank" rel="noreferrer">
+                          <ExternalLink size={11} />
+                          <span>{lnk.label}</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateField(
+                              'links',
+                              (node.links ?? []).filter((x) => x.id !== lnk.id)
+                            )
+                          }
+                        >
+                          <X size={10} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {showLinkInput && (
+                  <form onSubmit={handleAddLink} className="link-add-form">
+                    <input
+                      type="text"
+                      className="apple-small-input"
+                      placeholder="Rótulo"
+                      value={newLinkLabel}
+                      onChange={(e) => setNewLinkLabel(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      className="apple-small-input"
+                      placeholder="https://..."
+                      value={newLinkUrl}
+                      onChange={(e) => setNewLinkUrl(e.target.value)}
+                    />
+                    <button type="submit" className="trello-add-sub-btn">OK</button>
+                  </form>
+                )}
+              </div>
+
+              {/* Quick Utility Actions */}
+              {!parentNode && (
+                <div className="popover-utility-row">
+                  <button
+                    type="button"
+                    className={`details-visibility-pill ${node.pinned ? 'active' : ''}`}
+                    onClick={() => updateField('pinned', !node.pinned)}
+                  >
+                    <Pin size={11} /> {node.pinned ? 'Fixada' : 'Fixar'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`details-visibility-pill ${node.soloRow ? 'active' : ''}`}
+                    title={
+                      node.soloRow || node.laneGroupId
+                        ? 'Voltar a empacotar automaticamente na timeline'
+                        : 'Reservar uma linha exclusiva só para esta tarefa'
+                    }
+                    onClick={() =>
+                      onUpdate({
+                        ...node,
+                        laneGroupId: undefined,
+                        soloRow: !node.soloRow,
+                      })
+                    }
+                  >
+                    <Layers size={11} /> {node.soloRow ? 'Auto-linha' : 'Linha própria'}
+                  </button>
+                  {node.kind === 'deadline' && (
+                    <button
+                      type="button"
+                      className={`details-visibility-pill ${node.isMilestone ? 'active' : ''}`}
+                      onClick={() => updateField('isMilestone', !node.isMilestone)}
+                    >
+                      <Diamond size={11} /> Marco
+                    </button>
+                  )}
+                  <button type="button" className="details-visibility-pill" onClick={() => onDuplicate(node.id)}>
+                    <Copy size={11} /> Duplicar
+                  </button>
+                  <button type="button" className="details-visibility-pill" onClick={() => onSaveTemplate(node)}>
+                    <Sparkles size={11} /> Template
+                  </button>
+                  <button
+                    type="button"
+                    className="details-visibility-pill"
+                    onClick={() => {
+                      updateField('archived', true);
+                      onClose();
+                    }}
+                  >
+                    <Archive size={11} /> Arquivar
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="card-footer">
+          <button type="button" className="card-delete-btn" onClick={() => onDelete(node.id)}>
+            <Trash2 size={14} />
+            <span>Excluir</span>
+          </button>
+          <button type="button" className="card-done-btn" onClick={onClose}>
+            Pronto
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
