@@ -123,10 +123,22 @@ export function AnchoredPopover({
   onClose,
 }: AnchoredPopoverProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLInputElement | null>(null);
   const notesRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingNotesCursorRef = useRef<number | null>(null);
   const lastChecklistEnterRef = useRef<{ expectedVal: string; pos: number; ts: number } | null>(null);
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [sheetDragging, setSheetDragging] = useState(false);
+  const [sheetClosing, setSheetClosing] = useState(false);
+  const sheetSwipeRef = useRef<{
+    startY: number;
+    startX: number;
+    startTime: number;
+    eligible: boolean;
+    dragging: boolean;
+    dragY: number;
+  } | null>(null);
   const [newChildTitle, setNewChildTitle] = useState('');
   const [customIncrement, setCustomIncrement] = useState('');
   const [newTag, setNewTag] = useState('');
@@ -156,7 +168,160 @@ export function AnchoredPopover({
   useEffect(() => {
     setShowAdvanced(false);
     setEditingNumericConfig(false);
+    setSheetDragY(0);
+    setSheetDragging(false);
+    setSheetClosing(false);
   }, [node.id]);
+
+  // Mobile native swipe-down-to-dismiss gesture on Bottom Sheet (Pointer + Touch overscroll)
+  useEffect(() => {
+    const cardEl = cardRef.current;
+    if (!cardEl || !coords.isMobileSheet) return;
+
+    let pointerTrack: {
+      pointerId: number;
+      startY: number;
+      startX: number;
+      startTime: number;
+      dragging: boolean;
+      dragY: number;
+    } | null = null;
+
+    const finishDrag = (dragY: number, startTime: number) => {
+      setSheetDragging(false);
+      const elapsed = Math.max(1, Date.now() - startTime);
+      const velocity = dragY / elapsed;
+      if (dragY > 88 || (dragY > 36 && velocity > 0.42)) {
+        setSheetClosing(true);
+        window.setTimeout(() => onClose(), 180);
+      } else {
+        setSheetDragY(0);
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const target = e.target as HTMLElement;
+      const onGrabber = Boolean(target.closest('.sheet-grabber-row'));
+      const onHeaderArea =
+        Boolean(target.closest('.anchored-top-actions')) &&
+        !target.closest('button, a, input, select, textarea');
+      if (!onGrabber && !onHeaderArea) return;
+
+      pointerTrack = {
+        pointerId: e.pointerId,
+        startY: e.clientY,
+        startX: e.clientX,
+        startTime: Date.now(),
+        dragging: false,
+        dragY: 0,
+      };
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!pointerTrack || e.pointerId !== pointerTrack.pointerId) return;
+      const dy = e.clientY - pointerTrack.startY;
+      const dx = Math.abs(e.clientX - pointerTrack.startX);
+      if (!pointerTrack.dragging) {
+        if (dy > 6 && dy > dx) {
+          pointerTrack.dragging = true;
+          setSheetDragging(true);
+        } else if (dy < -8 || dx > 18) {
+          pointerTrack = null;
+          return;
+        }
+      }
+      if (pointerTrack.dragging) {
+        pointerTrack.dragY = Math.max(0, dy);
+        setSheetDragY(pointerTrack.dragY);
+      }
+    };
+
+    const onPointerUpOrCancel = (e: PointerEvent) => {
+      if (!pointerTrack || e.pointerId !== pointerTrack.pointerId) return;
+      const track = pointerTrack;
+      pointerTrack = null;
+      if (!track.dragging) {
+        setSheetDragging(false);
+        return;
+      }
+      finishDrag(track.dragY, track.startTime);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || pointerTrack) return;
+      const target = e.target as HTMLElement;
+      const inGrabberOrHeader = Boolean(
+        target.closest('.sheet-grabber-row') || target.closest('.anchored-top-actions')
+      );
+      if (inGrabberOrHeader) return; // Handled uniformly via PointerEvents
+      const inEditable = Boolean(target.closest('textarea, input, select'));
+      const atScrollTop = (scrollBodyRef.current?.scrollTop ?? 0) <= 2;
+
+      sheetSwipeRef.current = {
+        startY: e.touches[0].clientY,
+        startX: e.touches[0].clientX,
+        startTime: Date.now(),
+        eligible: atScrollTop && !inEditable,
+        dragging: false,
+        dragY: 0,
+      };
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const swipe = sheetSwipeRef.current;
+      if (!swipe || !swipe.eligible || e.touches.length !== 1) return;
+
+      const dy = e.touches[0].clientY - swipe.startY;
+      const dx = Math.abs(e.touches[0].clientX - swipe.startX);
+
+      if (!swipe.dragging) {
+        if (dy > 8 && dy > dx * 1.15) {
+          swipe.dragging = true;
+          setSheetDragging(true);
+        } else if (dy < -8 || dx > 16) {
+          swipe.eligible = false;
+          return;
+        }
+      }
+
+      if (swipe.dragging) {
+        e.preventDefault();
+        const clamped = Math.max(0, dy);
+        swipe.dragY = clamped;
+        setSheetDragY(clamped);
+      }
+    };
+
+    const onTouchEnd = () => {
+      const swipe = sheetSwipeRef.current;
+      sheetSwipeRef.current = null;
+      if (!swipe || !swipe.dragging) {
+        setSheetDragging(false);
+        return;
+      }
+      finishDrag(swipe.dragY, swipe.startTime);
+    };
+
+    cardEl.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUpOrCancel);
+    window.addEventListener('pointercancel', onPointerUpOrCancel);
+    cardEl.addEventListener('touchstart', onTouchStart, { passive: true });
+    cardEl.addEventListener('touchmove', onTouchMove, { passive: false });
+    cardEl.addEventListener('touchend', onTouchEnd, { passive: true });
+    cardEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    return () => {
+      cardEl.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUpOrCancel);
+      window.removeEventListener('pointercancel', onPointerUpOrCancel);
+      cardEl.removeEventListener('touchstart', onTouchStart);
+      cardEl.removeEventListener('touchmove', onTouchMove);
+      cardEl.removeEventListener('touchend', onTouchEnd);
+      cardEl.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [coords.isMobileSheet, onClose]);
 
   useLayoutEffect(() => {
     if (pendingNotesCursorRef.current !== null && notesRef.current) {
@@ -422,17 +587,33 @@ export function AnchoredPopover({
     <>
       <div
         className={`popover-transparent-clickaway ${coords.isMobileSheet ? 'mobile-sheet-backdrop' : ''}`}
+        style={
+          coords.isMobileSheet
+            ? {
+                opacity: sheetClosing ? 0 : Math.max(0.1, 1 - sheetDragY / 340),
+                transition: sheetDragging ? 'none' : 'opacity 0.2s ease',
+              }
+            : undefined
+        }
         onClick={onClose}
       />
       <div
         ref={cardRef}
-        className={`anchored-popover ${coords.isMobileSheet ? 'is-mobile-sheet' : ''}`}
+        className={`anchored-popover ${coords.isMobileSheet ? 'is-mobile-sheet' : ''} ${sheetClosing ? 'is-closing' : ''}`}
         role="dialog"
         aria-modal={coords.isMobileSheet ? 'true' : 'false'}
         aria-label={`Editar ${node.title}`}
         style={
           coords.isMobileSheet
-            ? { transformOrigin: coords.origin }
+            ? {
+                transformOrigin: 'bottom center',
+                transform: sheetClosing
+                  ? 'translateY(100%)'
+                  : sheetDragY > 0
+                  ? `translateY(${sheetDragY}px)`
+                  : undefined,
+                transition: sheetDragging ? 'none' : 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
+              }
             : {
                 top: `${coords.top}px`,
                 left: `${coords.left}px`,
@@ -533,7 +714,7 @@ export function AnchoredPopover({
           </div>
         </div>
 
-        <div className="anchored-scroll-body">
+        <div ref={scrollBodyRef} className="anchored-scroll-body">
           {/* Notion Title + Leaf Check */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             {node.kind === 'deadline' && node.children.length === 0 && node.mode === 'checklist' && (

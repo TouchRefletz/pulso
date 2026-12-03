@@ -368,6 +368,10 @@ export function TimelineCanvas({
   const lastRequestedFutureRef = useRef<number>(-1);
   const onChangeZoomAnchoredRef = useRef(onChangeZoomAnchored);
   onChangeZoomAnchoredRef.current = onChangeZoomAnchored;
+  const pinchStateRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+  const pinchPendingRef = useRef<{ zoom: number; anchorRatio: number } | null>(null);
+  const pinchRafRef = useRef<number | null>(null);
+  const pinchLastEndAtRef = useRef<number>(0);
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -394,8 +398,87 @@ export function TimelineCanvas({
         }
       }
     };
+
+    const getTouchMetrics = (touches: TouchList) => {
+      const t0 = touches[0];
+      const t1 = touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      return { dist: Math.max(12, dist), midX };
+    };
+
+    const flushPinchZoom = () => {
+      pinchRafRef.current = null;
+      const pending = pinchPendingRef.current;
+      if (!pending) return;
+      pinchPendingRef.current = null;
+      onChangeZoomAnchoredRef.current(pending.zoom, pending.anchorRatio);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        touchTapRef.current = null;
+        clearHoldTimers();
+        setInteraction(null);
+        const { dist } = getTouchMetrics(e.touches);
+        pinchStateRef.current = {
+          startDist: dist,
+          startZoom: pxPerHourRef.current,
+        };
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const pinch = pinchStateRef.current;
+      if (!pinch || e.touches.length < 2) return;
+      e.preventDefault();
+      const { dist, midX } = getTouchMetrics(e.touches);
+      const scale = dist / pinch.startDist;
+      const nextZoom = Math.max(
+        ZOOM_MIN,
+        Math.min(ZOOM_MAX, Number((pinch.startZoom * scale).toFixed(2)))
+      );
+      const rect = el.getBoundingClientRect();
+      const anchorRatio = Math.max(0.05, Math.min(0.95, (midX - rect.left) / Math.max(1, rect.width)));
+      pinchPendingRef.current = { zoom: nextZoom, anchorRatio };
+      if (pinchRafRef.current === null) {
+        pinchRafRef.current = requestAnimationFrame(flushPinchZoom);
+      }
+    };
+
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      if (pinchStateRef.current && e.touches.length < 2) {
+        if (pinchRafRef.current !== null) {
+          cancelAnimationFrame(pinchRafRef.current);
+          flushPinchZoom();
+        }
+        pinchStateRef.current = null;
+        pinchLastEndAtRef.current = Date.now();
+      }
+    };
+
+    const onGesturePrevent = (e: Event) => {
+      e.preventDefault();
+    };
+
     el.addEventListener('wheel', onNativeWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onNativeWheel);
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEndOrCancel, { passive: true });
+    el.addEventListener('touchcancel', onTouchEndOrCancel, { passive: true });
+    el.addEventListener('gesturestart', onGesturePrevent, { passive: false });
+    el.addEventListener('gesturechange', onGesturePrevent, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onNativeWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEndOrCancel);
+      el.removeEventListener('touchcancel', onTouchEndOrCancel);
+      el.removeEventListener('gesturestart', onGesturePrevent);
+      el.removeEventListener('gesturechange', onGesturePrevent);
+      if (pinchRafRef.current !== null) cancelAnimationFrame(pinchRafRef.current);
+    };
   }, [scrollContainerRef]);
   const holdVisualTimerRef = useRef<number | null>(null);
   const holdTriggerTimerRef = useRef<number | null>(null);
@@ -1905,6 +1988,10 @@ export function TimelineCanvas({
                                         });
                                       }}
                                       onClick={(e) => {
+                                        if (Date.now() - pinchLastEndAtRef.current < 200) {
+                                          touchTapRef.current = null;
+                                          return;
+                                        }
                                         if (!touchTapRef.current || touchTapRef.current.nodeId !== node.id) {
                                           return;
                                         }

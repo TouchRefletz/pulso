@@ -882,6 +882,7 @@ textarea {
   min-height: 100%;
   display: flex;
   flex-direction: column;
+  touch-action: pan-x pan-y;
 }
 
 .timeline-surface.focus-enter {
@@ -907,6 +908,7 @@ textarea {
   background: var(--bg-chrome);
   backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--hairline);
+  touch-action: pan-x pan-y;
 }
 
 .focused-context-strip {
@@ -1064,6 +1066,7 @@ textarea {
   flex: 1;
   min-height: calc(100vh - 150px);
   padding: 24px 0 110px;
+  touch-action: pan-x pan-y;
 }
 
 .grid-backdrop {
@@ -2146,15 +2149,18 @@ textarea {
 .sheet-grabber-row {
   display: none;
   justify-content: center;
-  padding: 7px 0 2px;
+  padding: 12px 0 8px;
   flex-shrink: 0;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
 }
 
 .sheet-grabber-bar {
-  width: 36px;
-  height: 4px;
+  width: 40px;
+  height: 5px;
   border-radius: 999px;
-  background: rgba(148, 163, 184, 0.38);
+  background: rgba(148, 163, 184, 0.45);
 }
 
 .anchored-popover {
@@ -2178,8 +2184,14 @@ textarea {
 }
 
 @keyframes sheetSlideUp {
-  from { opacity: 0; transform: translateY(26px); }
-  to { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0.72;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .anchored-top-actions {
@@ -5011,56 +5023,66 @@ textarea {
 
   .anchored-popover.is-mobile-sheet {
     position: fixed;
-    left: 8px;
-    right: 8px;
-    bottom: max(8px, env(safe-area-inset-bottom));
+    left: 0;
+    right: 0;
+    bottom: 0;
     top: auto;
-    width: auto;
-    max-height: min(86dvh, calc(100dvh - 16px));
-    border-radius: 20px;
-    animation: sheetSlideUp 0.22s var(--spring);
+    width: 100%;
+    max-width: 100%;
+    max-height: min(88dvh, calc(100dvh - 12px));
+    border-radius: 22px 22px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    box-shadow: 0 -14px 48px rgba(0, 0, 0, 0.58);
+    animation: sheetSlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .anchored-top-actions {
-    padding: 6px 12px 8px;
+    padding: 4px 14px 10px;
   }
 
   .card-close-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .anchored-icon-mini {
     width: 32px;
     height: 32px;
   }
 
-  .anchored-icon-mini {
-    width: 30px;
-    height: 30px;
-  }
-
   .anchored-focus-btn {
-    padding: 5px 10px;
-    font-size: 11.5px;
+    padding: 6px 11px;
+    font-size: 12px;
   }
 
   .card-footer {
-    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    padding: 10px 14px calc(12px + env(safe-area-inset-bottom));
   }
 
   .card-done-btn,
   .card-delete-btn {
-    min-height: 38px;
-    font-size: 13px;
+    min-height: 40px;
+    font-size: 13.5px;
   }
 
   .context-menu.is-mobile-sheet {
     position: fixed;
-    left: 10px;
-    right: 10px;
-    bottom: max(10px, env(safe-area-inset-bottom));
+    left: 0;
+    right: 0;
+    bottom: 0;
     top: auto;
-    width: auto;
-    max-height: 76dvh;
-    border-radius: 18px;
-    padding: 10px;
-    animation: sheetSlideUp 0.2s var(--spring);
+    width: 100%;
+    max-width: 100%;
+    max-height: 78dvh;
+    border-radius: 22px 22px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding: 6px 12px calc(14px + env(safe-area-inset-bottom));
+    box-shadow: 0 -14px 48px rgba(0, 0, 0, 0.58);
+    animation: sheetSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .context-menu.is-mobile-sheet .context-menu-item {

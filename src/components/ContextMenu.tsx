@@ -67,6 +67,16 @@ export function ContextMenu({
   const menuRef = useRef<HTMLDivElement>(null);
   const [showMore, setShowMore] = useState(false);
   const [showMergeList, setShowMergeList] = useState(false);
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const [sheetDragging, setSheetDragging] = useState(false);
+  const [sheetClosing, setSheetClosing] = useState(false);
+  const swipeRef = useRef<{
+    startY: number;
+    startX: number;
+    startTime: number;
+    dragging: boolean;
+    dragY: number;
+  } | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number; isMobile: boolean }>({
     left: x,
     top: y,
@@ -80,6 +90,124 @@ export function ContextMenu({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  useEffect(() => {
+    const el = menuRef.current;
+    if (!el || !pos.isMobile) return;
+
+    let pointerTrack: {
+      pointerId: number;
+      startY: number;
+      startX: number;
+      startTime: number;
+      dragging: boolean;
+      dragY: number;
+    } | null = null;
+
+    const finishDrag = (dragY: number, startTime: number) => {
+      setSheetDragging(false);
+      const velocity = dragY / Math.max(1, Date.now() - startTime);
+      if (dragY > 84 || (dragY > 36 && velocity > 0.42)) {
+        setSheetClosing(true);
+        window.setTimeout(() => onClose(), 180);
+      } else {
+        setSheetDragY(0);
+      }
+    };
+
+    const onPD = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (!(e.target as HTMLElement).closest('.sheet-grabber-row, .context-menu-header')) return;
+      pointerTrack = {
+        pointerId: e.pointerId,
+        startY: e.clientY,
+        startX: e.clientX,
+        startTime: Date.now(),
+        dragging: false,
+        dragY: 0,
+      };
+    };
+
+    const onPM = (e: PointerEvent) => {
+      if (!pointerTrack || e.pointerId !== pointerTrack.pointerId) return;
+      const dy = e.clientY - pointerTrack.startY;
+      const dx = Math.abs(e.clientX - pointerTrack.startX);
+      if (!pointerTrack.dragging && dy > 6 && dy > dx) {
+        pointerTrack.dragging = true;
+        setSheetDragging(true);
+      }
+      if (pointerTrack.dragging) {
+        pointerTrack.dragY = Math.max(0, dy);
+        setSheetDragY(pointerTrack.dragY);
+      }
+    };
+
+    const onPU = (e: PointerEvent) => {
+      if (!pointerTrack || e.pointerId !== pointerTrack.pointerId) return;
+      const t = pointerTrack;
+      pointerTrack = null;
+      if (!t.dragging) {
+        setSheetDragging(false);
+        return;
+      }
+      finishDrag(t.dragY, t.startTime);
+    };
+
+    const onTS = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || pointerTrack) return;
+      if ((e.target as HTMLElement).closest('.sheet-grabber-row, .context-menu-header')) return;
+      if (el.scrollTop > 2) return;
+      swipeRef.current = {
+        startY: e.touches[0].clientY,
+        startX: e.touches[0].clientX,
+        startTime: Date.now(),
+        dragging: false,
+        dragY: 0,
+      };
+    };
+    const onTM = (e: TouchEvent) => {
+      const s = swipeRef.current;
+      if (!s || e.touches.length !== 1) return;
+      const dy = e.touches[0].clientY - s.startY;
+      const dx = Math.abs(e.touches[0].clientX - s.startX);
+      if (!s.dragging && dy > 8 && dy > dx * 1.15) {
+        s.dragging = true;
+        setSheetDragging(true);
+      }
+      if (s.dragging) {
+        e.preventDefault();
+        s.dragY = Math.max(0, dy);
+        setSheetDragY(s.dragY);
+      }
+    };
+    const onTE = () => {
+      const s = swipeRef.current;
+      swipeRef.current = null;
+      if (!s || !s.dragging) {
+        setSheetDragging(false);
+        return;
+      }
+      finishDrag(s.dragY, s.startTime);
+    };
+    el.addEventListener('pointerdown', onPD);
+    window.addEventListener('pointermove', onPM);
+    window.addEventListener('pointerup', onPU);
+    window.addEventListener('pointercancel', onPU);
+    el.addEventListener('touchstart', onTS, { passive: true });
+    el.addEventListener('touchmove', onTM, { passive: false });
+    el.addEventListener('touchend', onTE, { passive: true });
+    el.addEventListener('touchcancel', onTE, { passive: true });
+    return () => {
+      el.removeEventListener('pointerdown', onPD);
+      window.removeEventListener('pointermove', onPM);
+      window.removeEventListener('pointerup', onPU);
+      window.removeEventListener('pointercancel', onPU);
+      el.removeEventListener('touchstart', onTS);
+      el.removeEventListener('touchmove', onTM);
+      el.removeEventListener('touchend', onTE);
+      el.removeEventListener('touchcancel', onTE);
+    };
+  }, [pos.isMobile, onClose]);
 
   useLayoutEffect(() => {
     const clamp = () => {
@@ -125,10 +253,20 @@ export function ContextMenu({
         role="menu"
         style={
           pos.isMobile
-            ? undefined
+            ? {
+                transform: sheetClosing
+                  ? 'translateY(100%)'
+                  : sheetDragY > 0
+                  ? `translateY(${sheetDragY}px)`
+                  : undefined,
+                transition: sheetDragging ? 'none' : 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
+              }
             : { left: `${pos.left}px`, top: `${pos.top}px` }
         }
       >
+        <div className="sheet-grabber-row" aria-hidden="true">
+          <span className="sheet-grabber-bar" />
+        </div>
         <div className="context-menu-header">{node.title}</div>
 
         <div className="context-order-row" role="group" aria-label="Ordenar na timeline">
