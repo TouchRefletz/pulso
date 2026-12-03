@@ -141,10 +141,17 @@ export function AnchoredPopover({
     left: number;
     maxHeight: number;
     origin: string;
-  }>({ top: 72, left: 24, maxHeight: 540, origin: 'top center' });
+    isMobileSheet: boolean;
+  }>(() => ({
+    top: 72,
+    left: 24,
+    maxHeight: 620,
+    origin: 'top center',
+    isMobileSheet: typeof window !== 'undefined' && window.innerWidth <= 640,
+  }));
 
   const parentNode = ancestorPath.length > 1 ? ancestorPath[ancestorPath.length - 2] : null;
-  const cardWidth = 392;
+  const cardWidth = 408;
 
   useEffect(() => {
     setShowAdvanced(false);
@@ -172,44 +179,98 @@ export function AnchoredPopover({
     const computePosition = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
+      const isMobile = vw <= 640;
+      if (isMobile) {
+        setCoords({
+          top: 0,
+          left: 8,
+          maxHeight: Math.max(320, Math.round(vh * 0.86)),
+          origin: 'bottom center',
+          isMobileSheet: true,
+        });
+        return;
+      }
+
       const pad = 12;
       const gap = 10;
       const actualWidth = Math.min(cardWidth, vw - pad * 2);
+      const maxUsableHeight = Math.max(320, Math.min(720, vh - pad * 2));
+      const measuredH = Math.min(
+        maxUsableHeight,
+        cardRef.current?.offsetHeight && cardRef.current.offsetHeight > 80
+          ? cardRef.current.offsetHeight
+          : 480
+      );
 
       const spaceBelow = vh - anchorRect.bottom - gap - pad;
       const spaceAbove = anchorRect.top - gap - pad;
 
       let top: number;
-      let maxHeight: number;
-      let originY = 'top';
+      let left: number;
+      let maxHeight = maxUsableHeight;
+      let originY = 'center';
 
-      if (spaceBelow >= 340 || spaceBelow >= spaceAbove) {
-        maxHeight = Math.max(260, Math.min(600, spaceBelow));
-        top = Math.min(anchorRect.bottom + gap, vh - maxHeight - pad);
+      const desiredCenteredLeft = anchorRect.clickX - actualWidth / 2;
+      left = Math.max(pad, Math.min(vw - actualWidth - pad, desiredCenteredLeft));
+
+      if (spaceBelow >= Math.min(430, measuredH)) {
+        maxHeight = Math.min(maxUsableHeight, spaceBelow);
+        top = anchorRect.bottom + gap;
         originY = 'top';
-      } else {
-        maxHeight = Math.max(260, Math.min(600, spaceAbove));
-        const measuredH = Math.min(maxHeight, cardRef.current?.offsetHeight ?? maxHeight);
-        top = Math.max(pad, anchorRect.top - gap - measuredH);
+      } else if (spaceAbove >= Math.min(430, measuredH)) {
+        maxHeight = Math.min(maxUsableHeight, spaceAbove);
+        top = Math.max(pad, anchorRect.top - gap - Math.min(measuredH, maxHeight));
         originY = 'bottom';
+      } else {
+        // Middle of viewport: try opening beside the clicked region so the card gets full vertical breathing room
+        const spaceRight = vw - anchorRect.right - gap - pad;
+        const spaceLeft = anchorRect.left - gap - pad;
+        if (spaceRight >= actualWidth) {
+          left = anchorRect.right + gap;
+        } else if (spaceLeft >= actualWidth) {
+          left = anchorRect.left - gap - actualWidth;
+        }
+        maxHeight = maxUsableHeight;
+        const idealTop = (anchorRect.top + anchorRect.bottom) / 2 - measuredH / 2;
+        top = Math.max(pad, Math.min(vh - Math.min(measuredH, maxHeight) - pad, idealTop));
+        originY = 'center';
       }
 
-      const desiredLeft = anchorRect.clickX - actualWidth / 2;
-      const left = Math.max(pad, Math.min(vw - actualWidth - pad, desiredLeft));
-      const relX = Math.max(12, Math.min(actualWidth - 12, anchorRect.clickX - left));
+      // Hard clamp so footer/header can NEVER extend outside viewport on any screen size
+      const effectiveH = Math.min(measuredH, maxHeight);
+      top = Math.max(pad, Math.min(vh - effectiveH - pad, top));
+      left = Math.max(pad, Math.min(vw - actualWidth - pad, left));
+
+      const relX = Math.max(16, Math.min(actualWidth - 16, anchorRect.clickX - left));
 
       setCoords({
-        top: Math.max(pad, top),
-        left,
-        maxHeight,
+        top: Math.round(top),
+        left: Math.round(left),
+        maxHeight: Math.round(maxHeight),
         origin: `${Math.round(relX)}px ${originY}`,
+        isMobileSheet: false,
       });
     };
 
     computePosition();
+    const ro = cardRef.current ? new ResizeObserver(() => computePosition()) : null;
+    if (ro && cardRef.current) ro.observe(cardRef.current);
     window.addEventListener('resize', computePosition);
-    return () => window.removeEventListener('resize', computePosition);
-  }, [anchorRect, cardWidth, node.id, node.kind, node.children.length]);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', computePosition);
+    };
+  }, [
+    anchorRect,
+    cardWidth,
+    node.id,
+    node.kind,
+    node.mode,
+    node.children.length,
+    showAdvanced,
+    editingNumericConfig,
+    previewNotes,
+  ]);
 
   const progress = getTaskProgress(node, nowAt);
   const nowRatio = getTaskNowRatio(node, nowAt);
@@ -359,20 +420,30 @@ export function AnchoredPopover({
 
   return (
     <>
-      <div className="popover-transparent-clickaway" onClick={onClose} />
+      <div
+        className={`popover-transparent-clickaway ${coords.isMobileSheet ? 'mobile-sheet-backdrop' : ''}`}
+        onClick={onClose}
+      />
       <div
         ref={cardRef}
-        className="anchored-popover"
+        className={`anchored-popover ${coords.isMobileSheet ? 'is-mobile-sheet' : ''}`}
         role="dialog"
-        aria-modal="false"
+        aria-modal={coords.isMobileSheet ? 'true' : 'false'}
         aria-label={`Editar ${node.title}`}
-        style={{
-          top: `${coords.top}px`,
-          left: `${coords.left}px`,
-          maxHeight: `${coords.maxHeight}px`,
-          transformOrigin: coords.origin,
-        }}
+        style={
+          coords.isMobileSheet
+            ? { transformOrigin: coords.origin }
+            : {
+                top: `${coords.top}px`,
+                left: `${coords.left}px`,
+                maxHeight: `${coords.maxHeight}px`,
+                transformOrigin: coords.origin,
+              }
+        }
       >
+        <div className="sheet-grabber-row" aria-hidden="true">
+          <span className="sheet-grabber-bar" />
+        </div>
         {/* Top Action Strip */}
         <div className="anchored-top-actions">
           {parentNode ? (

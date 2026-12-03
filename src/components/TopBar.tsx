@@ -308,6 +308,11 @@ export function TopBar({
 
       {activeView === 'timeline' && (
         <div className="topbar-center">
+          {visiblePeriodLabel && (
+            <span className="mobile-period-pill" aria-label="Período visível">
+              {visiblePeriodLabel}
+            </span>
+          )}
           <div className="unified-zoom-pill calm" role="group" aria-label="Escala de zoom">
             <div className="zoom-pill-presets">
               {ZOOM_PRESETS.map((preset) => (

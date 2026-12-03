@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Archive,
   ArrowDown,
@@ -64,8 +64,14 @@ export function ContextMenu({
   onArchive,
   onDelete,
 }: ContextMenuProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
   const [showMore, setShowMore] = useState(false);
   const [showMergeList, setShowMergeList] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number; isMobile: boolean }>({
+    left: x,
+    top: y,
+    isMobile: typeof window !== 'undefined' && window.innerWidth <= 640,
+  });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -75,13 +81,38 @@ export function ContextMenu({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const left = Math.min(x, window.innerWidth - 246);
-  const top = Math.min(y, window.innerHeight - (showMore ? 380 : 280));
+  useLayoutEffect(() => {
+    const clamp = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      if (vw <= 640) {
+        setPos({ left: 10, top: 0, isMobile: true });
+        return;
+      }
+      const pad = 10;
+      const el = menuRef.current;
+      const w = el?.offsetWidth || 236;
+      const h = el?.offsetHeight || 280;
+      setPos({
+        left: Math.max(pad, Math.min(vw - w - pad, x)),
+        top: Math.max(pad, Math.min(vh - h - pad, y)),
+        isMobile: false,
+      });
+    };
+    clamp();
+    const ro = menuRef.current ? new ResizeObserver(() => clamp()) : null;
+    if (ro && menuRef.current) ro.observe(menuRef.current);
+    window.addEventListener('resize', clamp);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', clamp);
+    };
+  }, [x, y, showMore, showMergeList, mergeCandidates.length]);
 
   return (
     <>
       <div
-        className="popover-clickaway"
+        className={`popover-clickaway ${pos.isMobile ? 'mobile-sheet-backdrop' : ''}`}
         onClick={onClose}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -89,9 +120,14 @@ export function ContextMenu({
         }}
       />
       <div
-        className="context-menu"
+        ref={menuRef}
+        className={`context-menu ${pos.isMobile ? 'is-mobile-sheet' : ''}`}
         role="menu"
-        style={{ left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` }}
+        style={
+          pos.isMobile
+            ? undefined
+            : { left: `${pos.left}px`, top: `${pos.top}px` }
+        }
       >
         <div className="context-menu-header">{node.title}</div>
 
