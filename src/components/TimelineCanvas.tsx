@@ -525,20 +525,30 @@ export function TimelineCanvas({
   const nowLeftPx = (nowMinutesFromOrigin / 60) * pxPerHour;
   const showNowLine = nowMinutesFromOrigin >= 0 && nowMinutesFromOrigin <= totalHours * 60;
 
+  const mountTimeRef = useRef<number>(Date.now());
+  const initialScrollSettledRef = useRef<boolean>(false);
+
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
 
     let rafId = 0;
-    const syncViewport = () => {
+    const syncViewport = (fromScrollEvent: boolean = false) => {
       rafId = 0;
       setViewport((prev) => {
         if (prev.scrollLeft === el.scrollLeft && prev.width === el.clientWidth) return prev;
         return { scrollLeft: el.scrollLeft, width: el.clientWidth || 1280 };
       });
 
-      // Bidirectional infinite horizon expansion near horizontal edges
-      if (!focusedTask && el.scrollWidth > el.clientWidth + 40) {
+      if (fromScrollEvent && el.scrollLeft > 40) {
+        initialScrollSettledRef.current = true;
+      }
+
+      // Only expand infinite horizon on actual scroll after initial centering settled
+      const readyToExpand =
+        initialScrollSettledRef.current || (fromScrollEvent && Date.now() - mountTimeRef.current > 350);
+
+      if (readyToExpand && !focusedTask && el.scrollWidth > el.clientWidth + 40) {
         const edgeMargin = Math.max(480, el.clientWidth * 0.65);
         const distRight = el.scrollWidth - (el.scrollLeft + el.clientWidth);
         if (distRight < edgeMargin && lastRequestedFutureRef.current !== futureDaysRef.current) {
@@ -552,12 +562,12 @@ export function TimelineCanvas({
     };
 
     const onScroll = () => {
-      if (!rafId) rafId = requestAnimationFrame(syncViewport);
+      if (!rafId) rafId = requestAnimationFrame(() => syncViewport(true));
     };
 
-    syncViewport();
+    syncViewport(false);
     el.addEventListener('scroll', onScroll, { passive: true });
-    const ro = new ResizeObserver(syncViewport);
+    const ro = new ResizeObserver(() => syncViewport(false));
     ro.observe(el);
 
     return () => {

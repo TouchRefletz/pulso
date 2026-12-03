@@ -2349,6 +2349,7 @@ textarea {
   min-height: 0;
   padding: 10px 14px 14px;
   overflow-y: auto;
+  overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   display: flex;
@@ -2544,9 +2545,22 @@ textarea {
 
 .notion-prop-row {
   display: grid;
-  grid-template-columns: 60px 1fr;
+  grid-template-columns: 60px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+
+.notion-prop-row > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dep-select-full {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .notion-prop-row.align-top {
@@ -5109,7 +5123,7 @@ textarea {
   }
 
   .notion-prop-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 5px;
   }
 

@@ -1677,7 +1677,7 @@ export function AnchoredPopover({
                   <div className="notion-prop-row">
                     <span className="notion-prop-label">Depende</span>
                     <select
-                      className="apple-small-select"
+                      className="apple-small-select dep-select-full"
                       value={node.dependsOn?.[0] ?? ''}
                       onChange={(e) =>
                         updateField('dependsOn', e.target.value ? [e.target.value] : [])
@@ -1686,7 +1686,7 @@ export function AnchoredPopover({
                       <option value="">Sem bloqueio</option>
                       {otherRootTasks.map((other) => (
                         <option key={other.id} value={other.id}>
-                          Após: {other.title}
+                          Após: {other.title.length > 42 ? `${other.title.slice(0, 40)}…` : other.title}
                         </option>
                       ))}
                     </select>

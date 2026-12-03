@@ -739,16 +739,29 @@ export default function App() {
       const el = scrollContainerRef.current;
       if (!el) return;
       const nowX = getNowHoursFromOrigin() * targetPxPerHour;
-      const left = Math.max(0, nowX - el.clientWidth * 0.34);
-      el.scrollTo({ left, behavior: smooth ? 'smooth' : 'auto' });
+      const leadRatio = el.clientWidth < 520 ? 0.28 : 0.34;
+      const left = Math.max(0, nowX - el.clientWidth * leadRatio);
+      if (smooth) {
+        el.scrollTo({ left, behavior: 'smooth' });
+      } else {
+        el.scrollLeft = left;
+      }
     },
     [getNowHoursFromOrigin, pxPerHour]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (initialCenteredRef.current) return;
+    const el = scrollContainerRef.current;
+    if (!el || el.clientWidth === 0) return;
+    scrollToNow(false, pxPerHour);
     initialCenteredRef.current = true;
-    requestAnimationFrame(() => scrollToNow(false, pxPerHour));
+    requestAnimationFrame(() => {
+      const targetEl = scrollContainerRef.current;
+      if (targetEl && targetEl.clientWidth > 0) {
+        scrollToNow(false, pxPerHour);
+      }
+    });
   }, [pxPerHour, scrollToNow]);
 
   useLayoutEffect(() => {
