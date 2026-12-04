@@ -35,6 +35,7 @@ import {
   toLocalISODate,
 } from './utils/time';
 import { COLOR_THEMES, getTaskProgress, isTaskOverdue, sortTasksList } from './utils/models';
+import { toggleContinuousChildCheckin } from './utils/recurrence';
 import {
   addChildToNode,
   cascadeDependentNodes,
@@ -451,12 +452,34 @@ export default function App() {
   useEffect(() => {
     const checkReminders = (currentIso: string) => {
       const nowMs = parseLocalDateTime(currentIso).getTime();
+      const todayDate = currentIso.slice(0, 10);
       setTasks((prev) => {
         let changed = false;
         const next = prev.map((t) => {
-          if (!t.reminder || t.reminder.firedAt || t.archived || getTaskProgress(t, currentIso) === 100) {
+          if (!t.reminder || t.archived || getTaskProgress(t, currentIso) === 100) {
             return t;
           }
+          if (t.kind === 'continuous') {
+            if (t.reminder.firedAt?.slice(0, 10) === todayDate) return t;
+            const timePart = t.dailyTime || t.startAt.slice(11, 16) || '09:00';
+            const targetIso = `${todayDate}T${timePart}`;
+            const targetMs =
+              parseLocalDateTime(targetIso).getTime() - t.reminder.offsetMinutes * 60000;
+            if (nowMs >= targetMs && nowMs - targetMs < 30 * 60000) {
+              changed = true;
+              if ('Notification' in window && Notification.permission === 'granted') {
+                new Notification(`Pulso · ${t.title}`, {
+                  body:
+                    t.reminder.offsetMinutes === 0
+                      ? 'Hora da sua rotina'
+                      : `Início em ${t.reminder.offsetMinutes} min`,
+                });
+              }
+              return { ...t, reminder: { ...t.reminder, firedAt: currentIso } };
+            }
+            return t;
+          }
+          if (t.reminder.firedAt) return t;
           const targetMs =
             parseLocalDateTime(t.startAt).getTime() - t.reminder.offsetMinutes * 60000;
           if (nowMs >= targetMs && nowMs - targetMs < 30 * 60000) {
@@ -937,9 +960,18 @@ export default function App() {
 
   const handleToggleDone = useCallback(
     (nodeId: string) => {
-      commitTasks((prev) => toggleNodeDoneSmart(prev, nodeId));
+      commitTasks((prev) => {
+        const path = findNodePath(prev, nodeId);
+        const parent = path.length >= 2 ? path[path.length - 2] : null;
+        if (parent && parent.kind === 'continuous') {
+          return updateNodeById(prev, parent.id, (p) =>
+            toggleContinuousChildCheckin(p, nodeId, nowAt)
+          );
+        }
+        return toggleNodeDoneSmart(prev, nodeId);
+      });
     },
-    [commitTasks]
+    [commitTasks, nowAt]
   );
 
   const handleQuickIncrement = useCallback(
@@ -1016,6 +1048,8 @@ export default function App() {
         urgencyModel: defaultKind === 'continuous' ? 'linear' : 'hyperbolic',
         mode: 'checklist',
         kind: defaultKind,
+        indefinite: defaultKind === 'continuous' ? true : undefined,
+        dailyTime: defaultKind === 'continuous' ? startAt.slice(11, 16) : undefined,
         recurrence: defaultKind === 'continuous' ? { freq: 'daily' } : undefined,
         completedDates: [],
         done: false,

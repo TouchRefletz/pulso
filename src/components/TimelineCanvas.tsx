@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Diamond,
   Feather,
   GripVertical,
   Pin,
@@ -25,6 +26,7 @@ import type {
   TaskNode,
 } from '../types';
 import {
+  addHours,
   addMinutes,
   diffMinutes,
   formatDayHeader,
@@ -57,7 +59,11 @@ import {
   isTaskOverdue,
   sortTasksList,
 } from '../utils/models';
-import { getScheduledDatesInRange, toggleCycleCheckin } from '../utils/recurrence';
+import {
+  getScheduledDatesInRange,
+  isContinuousChildDoneOnDate,
+  toggleCycleCheckin,
+} from '../utils/recurrence';
 import { detectHourConflicts } from '../utils/tree';
 import { ZOOM_MAX, ZOOM_MIN } from './TopBar';
 
@@ -220,14 +226,23 @@ interface TopLevelRowEntry {
   widthPx: number;
 }
 
+function getEffectiveEndAt(node: TaskNode, horizonEndIso: string): string {
+  if (node.kind === 'continuous' && node.indefinite) {
+    return horizonEndIso > node.startAt ? horizonEndIso : addHours(node.startAt, 24);
+  }
+  return node.endAt;
+}
+
 function packTopLevelRows(
   items: TaskNode[],
   originIso: string,
-  pxPerHour: number
+  pxPerHour: number,
+  horizonEndIso: string
 ): TopLevelRowEntry[][] {
   const entries: TopLevelRowEntry[] = items.map((node) => {
+    const effectiveEnd = getEffectiveEndAt(node, horizonEndIso);
     const leftPx = (diffMinutes(originIso, node.startAt) / 60) * pxPerHour;
-    const widthPx = Math.max(32, (diffMinutes(node.startAt, node.endAt) / 60) * pxPerHour);
+    const widthPx = Math.max(32, (diffMinutes(node.startAt, effectiveEnd) / 60) * pxPerHour);
     return { node, leftPx, widthPx };
   });
 
@@ -519,6 +534,11 @@ export function TimelineCanvas({
       totalHours: (pastDays + futureDays) * 24,
     };
   }, [focusedTask, nowDate, pastDays, futureDays]);
+
+  const horizonEndIso = useMemo(
+    () => toLocalDateTime(new Date(originDate.getTime() + totalHours * 3600000)),
+    [originDate, totalHours]
+  );
 
   const totalWidth = Math.max(240, totalHours * pxPerHour);
   const nowMinutesFromOrigin = diffMinutes(originIso, nowAt);
@@ -1058,9 +1078,9 @@ export function TimelineCanvas({
     () =>
       sections.map((sec) => ({
         ...sec,
-        rows: packTopLevelRows(sec.items, originIso, pxPerHour),
+        rows: packTopLevelRows(sec.items, originIso, pxPerHour, horizonEndIso),
       })),
-    [sections, originIso, pxPerHour]
+    [sections, originIso, pxPerHour, horizonEndIso]
   );
 
   // Compute SVG dependency paths across packed horizontal rows
@@ -1092,14 +1112,54 @@ export function TimelineCanvas({
     depth: number
   ): React.ReactNode => {
     const theme = COLOR_THEMES[parentNode.color];
-    const rows = packChildrenIntoRowArrays(
-      parentNode.children,
-      originIso,
-      pxPerHour,
-      parentAbsLeftPx,
-      interaction,
-      parentDeltaMins
-    );
+    const isContinuousParent = parentNode.kind === 'continuous';
+
+    let continuousCycleLeftPx = 0;
+    let continuousCycleSlotStart = '';
+    let rows: PackedNodeRowItem[][];
+
+    if (isContinuousParent) {
+      const todayDate = nowAt.slice(0, 10);
+      const parentStartDate = parentNode.startAt.slice(0, 10);
+      const cycleAnchorDay = todayDate >= parentStartDate ? todayDate : parentStartDate;
+      const startTime = parentNode.dailyTime || '00:00';
+      const slotStartIso = `${cycleAnchorDay}T${startTime}`;
+      const slotEndTime =
+        parentNode.dailyEndTime ||
+        (parentNode.dailyTime ? addHours(slotStartIso, 1).slice(11, 16) : '23:59');
+      const rawEndIso = `${cycleAnchorDay}T${slotEndTime}`;
+      const slotEndIso = rawEndIso > slotStartIso ? rawEndIso : `${cycleAnchorDay}T23:59`;
+
+      const rawSlotLeft = (diffMinutes(originIso, slotStartIso) / 60) * pxPerHour - parentAbsLeftPx;
+      continuousCycleLeftPx = Math.max(0, rawSlotLeft);
+      continuousCycleSlotStart = slotStartIso;
+      const slotWidthPx = Math.max(
+        160,
+        (Math.max(45, diffMinutes(slotStartIso, slotEndIso)) / 60) * pxPerHour
+      );
+
+      rows = parentNode.children.map((child) => [
+        {
+          node: child,
+          left: continuousCycleLeftPx,
+          width: child.isMilestone
+            ? Math.max(120, Math.min(220, child.title.length * 7.5 + 56))
+            : slotWidthPx,
+          startAt: slotStartIso,
+          endAt: slotEndIso,
+          isManipulating: false,
+        },
+      ]);
+    } else {
+      rows = packChildrenIntoRowArrays(
+        parentNode.children,
+        originIso,
+        pxPerHour,
+        parentAbsLeftPx,
+        interaction,
+        parentDeltaMins
+      );
+    }
 
     return (
       <div
@@ -1188,6 +1248,16 @@ export function TimelineCanvas({
           </div>
         )}
 
+        {isContinuousParent && rows.length > 0 && (
+          <div
+            className="details-cycle-caption tabular-nums"
+            style={{ marginLeft: `${continuousCycleLeftPx}px` }}
+          >
+            Ciclo de {continuousCycleSlotStart.slice(8, 10)}/{continuousCycleSlotStart.slice(5, 7)}
+            {parentNode.dailyTime ? ` · ${parentNode.dailyTime}` : ''} · repete a cada dia/ciclo
+          </div>
+        )}
+
         {rows.map((rowItems, rowIdx) => (
           <div key={rowIdx} className="details-row-group">
             <div className="details-row-track">
@@ -1228,8 +1298,15 @@ export function TimelineCanvas({
                 const childTheme = COLOR_THEMES[child.color];
                 const childProgress = getTaskProgress(child, nowAt);
                 const childHasChildren = child.children.length > 0;
-                const childDoneVisual = childHasChildren ? childProgress === 100 : child.done;
+                const childDoneVisual = isContinuousParent
+                  ? isContinuousChildDoneOnDate(child, nowAt)
+                  : childHasChildren
+                  ? childProgress === 100
+                  : child.done;
                 const childIsHolding = holdingNodeId === child.id;
+                const renderChildWidth = child.isMilestone
+                  ? Math.max(115, Math.min(220, child.title.length * 7.4 + 54))
+                  : childWidth;
 
                 return (
                   <div
@@ -1237,16 +1314,22 @@ export function TimelineCanvas({
                     role="button"
                     tabIndex={0}
                     className={`detail-sub-bar ${childDoneVisual ? 'done' : ''} ${
-                      isManipulating ? 'is-manipulating' : ''
-                    } ${childIsHolding ? 'is-holding' : ''}`}
+                      child.isMilestone ? 'is-milestone' : ''
+                    } ${isManipulating ? 'is-manipulating' : ''} ${
+                      childIsHolding ? 'is-holding' : ''
+                    }`}
                     style={{
                       left: `${childLeft}px`,
-                      width: `${childWidth}px`,
+                      width: `${renderChildWidth}px`,
                       borderColor: childDoneVisual
                         ? `rgba(${childTheme.highlightRgb.join(',')}, 0.48)`
+                        : child.isMilestone
+                        ? `rgba(${childTheme.highlightRgb.join(',')}, 0.52)`
                         : 'rgba(255, 255, 255, 0.13)',
                       backgroundColor: childDoneVisual
                         ? `rgba(${childTheme.rgb.join(',')}, 0.24)`
+                        : child.isMilestone
+                        ? `rgba(${childTheme.rgb.join(',')}, 0.16)`
                         : 'rgba(255, 255, 255, 0.055)',
                     }}
                     onContextMenu={(e) => {
@@ -1254,7 +1337,30 @@ export function TimelineCanvas({
                       e.stopPropagation();
                       onOpenContextMenu(child.id, e.clientX, e.clientY);
                     }}
+                    onClick={
+                      isContinuousParent
+                        ? (e) => {
+                            const target = e.target as HTMLElement;
+                            if (
+                              target.closest('.detail-check-btn') ||
+                              target.closest('.detail-expand-btn')
+                            ) {
+                              return;
+                            }
+                            e.stopPropagation();
+                            const r = e.currentTarget.getBoundingClientRect();
+                            onOpenNode(child.id, {
+                              left: r.left,
+                              right: r.right,
+                              top: r.top,
+                              bottom: r.bottom,
+                              clickX: e.clientX || r.left + 60,
+                            });
+                          }
+                        : undefined
+                    }
                     onPointerDown={(e) => {
+                      if (isContinuousParent) return;
                       if (e.button !== 0) return;
                       const target = e.target as HTMLElement;
                       if (
@@ -1316,26 +1422,38 @@ export function TimelineCanvas({
                     {!childHasChildren && child.mode === 'checklist' && (
                       <button
                         type="button"
-                        className={`detail-check-btn ${child.done ? 'checked' : ''}`}
+                        className={`detail-check-btn ${childDoneVisual ? 'checked' : ''}`}
                         style={
-                          child.done
+                          childDoneVisual
                             ? { backgroundColor: childTheme.swatch, borderColor: childTheme.swatch }
                             : undefined
                         }
-                        aria-label={child.done ? `Desmarcar ${child.title}` : `Concluir ${child.title}`}
+                        aria-label={childDoneVisual ? `Desmarcar ${child.title}` : `Concluir ${child.title}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           onToggleDone(child.id);
                         }}
                       >
-                        {child.done && <Check size={10} />}
+                        {childDoneVisual && <Check size={10} />}
                       </button>
+                    )}
+
+                    {child.isMilestone && (
+                      <Diamond
+                        size={11}
+                        className="detail-milestone-icon"
+                        style={{ color: childTheme.swatch, flexShrink: 0 }}
+                      />
                     )}
 
                     <span className="detail-sub-title">{child.title}</span>
 
-                    <div className="bar-edge-handle left" data-edge="start" />
-                    <div className="bar-edge-handle right" data-edge="end" />
+                    {!isContinuousParent && !child.isMilestone && (
+                      <>
+                        <div className="bar-edge-handle left" data-edge="start" />
+                        <div className="bar-edge-handle right" data-edge="end" />
+                      </>
+                    )}
                   </div>
                 );
               })}
@@ -1726,7 +1844,9 @@ export function TimelineCanvas({
                           : expandedEntry?.node.startAt;
                         const expandedEndAt = expandedEdit
                           ? expandedEdit.currentEndAt
-                          : expandedEntry?.node.endAt;
+                          : expandedEntry
+                          ? getEffectiveEndAt(expandedEntry.node, horizonEndIso)
+                          : undefined;
                         const expandedLeftPx = expandedStartAt
                           ? (diffMinutes(originIso, expandedStartAt) / 60) * pxPerHour
                           : 0;
@@ -1772,7 +1892,9 @@ export function TimelineCanvas({
                                     : null;
 
                                 const startAt = activeEdit ? activeEdit.currentStartAt : node.startAt;
-                                const endAt = activeEdit ? activeEdit.currentEndAt : node.endAt;
+                                const endAt = activeEdit
+                                  ? activeEdit.currentEndAt
+                                  : getEffectiveEndAt(node, horizonEndIso);
 
                                 const leftPx = (diffMinutes(originIso, startAt) / 60) * pxPerHour;
                                 const widthPx = Math.max(
@@ -1781,7 +1903,7 @@ export function TimelineCanvas({
                                 );
 
                                 const progress = getTaskProgress(node, nowAt);
-                                const nowRatio = getTaskNowRatio(node, nowAt);
+                                const nowRatio = getTaskNowRatio(node, nowAt, endAt);
                                 const overdue = isTaskOverdue(node, nowAt);
                                 const continuousEval =
                                   node.kind === 'continuous'
@@ -2160,6 +2282,23 @@ export function TimelineCanvas({
                                           <span className="bar-pure-title">{node.title}</span>
                                         )}
 
+                                        {node.kind === 'continuous' && node.dailyTime && showExtraMeta && (
+                                          <span className="bar-daily-time-chip tabular-nums">
+                                            {node.dailyEndTime
+                                              ? `${node.dailyTime}–${node.dailyEndTime}`
+                                              : node.dailyTime}
+                                          </span>
+                                        )}
+
+                                        {node.kind === 'continuous' && node.indefinite && showExtraMeta && (
+                                          <span
+                                            className="bar-infinite-chip"
+                                            title="Repete continuamente sem data final"
+                                          >
+                                            ∞
+                                          </span>
+                                        )}
+
                                         {node.kind === 'continuous' && showExtraMeta && cycleUrgency && (
                                           cycleUrgency.state === 'pending_today' || cycleUrgency.state === 'done_today' ? (
                                             <button
@@ -2246,7 +2385,9 @@ export function TimelineCanvas({
                                       </div>
 
                                       <div className="bar-edge-handle left" data-edge="start" />
-                                      <div className="bar-edge-handle right" data-edge="end" />
+                                      {!(node.kind === 'continuous' && node.indefinite) && (
+                                        <div className="bar-edge-handle right" data-edge="end" />
+                                      )}
                                     </div>
 
                                     {!showInternalTitle && (

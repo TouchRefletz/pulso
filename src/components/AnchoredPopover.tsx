@@ -63,6 +63,7 @@ import {
   computeStreakStats,
   formatRecurrenceLabel,
   getContinuousCycleRange,
+  isContinuousChildDoneOnDate,
   toggleCycleCheckin,
   toggleRestDate,
 } from '../utils/recurrence';
@@ -478,10 +479,13 @@ export function AnchoredPopover({
   const handleToggleKind = (nextKind: TaskKind) => {
     if (nextKind === node.kind) return;
     if (nextKind === 'continuous') {
+      const timeFromStart = node.startAt.slice(11, 16);
       onUpdate({
         ...node,
         kind: 'continuous',
         isMilestone: false,
+        indefinite: node.indefinite ?? true,
+        dailyTime: node.dailyTime ?? (timeFromStart && timeFromStart !== '00:00' ? timeFromStart : undefined),
         recurrence: node.recurrence ?? { freq: 'daily' },
         completedDates: node.completedDates ?? [],
         endAt: node.endAt <= addHours(node.startAt, 24) ? addDays(node.startAt, 21) : node.endAt,
@@ -496,13 +500,25 @@ export function AnchoredPopover({
     const title = newChildTitle.trim();
     if (!title) return;
 
-    const totalHours = Math.max(2, diffHours(node.startAt, node.endAt));
-    const slotCount = Math.max(1, node.children.length + 1);
-    const slotHours = Math.max(1, Math.min(24, totalHours / Math.min(slotCount, 4)));
-    const idx = node.children.length;
-    const offsetH = Math.min(totalHours - slotHours, (idx * totalHours) / (slotCount + 0.5));
-    const childStart = addHours(node.startAt, Math.max(0, Math.round(offsetH)));
-    const childEnd = addHours(childStart, Math.max(1, Math.round(slotHours)));
+    let childStart: string;
+    let childEnd: string;
+
+    if (node.kind === 'continuous') {
+      const today = nowAt.slice(0, 10);
+      const startTime = node.dailyTime || '09:00';
+      childStart = `${today}T${startTime}`;
+      const candidateEnd = node.dailyEndTime ? `${today}T${node.dailyEndTime}` : addHours(childStart, 1);
+      childEnd = candidateEnd > childStart ? candidateEnd : addHours(childStart, 1);
+    } else {
+      const totalHours = Math.max(2, diffHours(node.startAt, node.endAt));
+      const slotCount = Math.max(1, node.children.length + 1);
+      const slotHours = Math.max(1, Math.min(24, totalHours / Math.min(slotCount, 4)));
+      const idx = node.children.length;
+      const offsetH = Math.min(totalHours - slotHours, (idx * totalHours) / (slotCount + 0.5));
+      childStart = addHours(node.startAt, Math.max(0, Math.round(offsetH)));
+      const rawEnd = addHours(childStart, Math.max(1, Math.round(slotHours)));
+      childEnd = rawEnd > node.endAt ? node.endAt : rawEnd;
+    }
 
     const nextChild: TaskNode = {
       id: `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -514,8 +530,9 @@ export function AnchoredPopover({
       mode: 'checklist',
       kind: 'deadline',
       done: false,
+      completedDates: node.kind === 'continuous' ? [] : undefined,
       startAt: childStart,
-      endAt: childEnd > node.endAt ? node.endAt : childEnd,
+      endAt: childEnd,
       children: [],
     };
 
@@ -525,6 +542,13 @@ export function AnchoredPopover({
       children: [...node.children, nextChild],
     });
     setNewChildTitle('');
+  };
+
+  const handleUpdateChildTitle = (childId: string, nextTitle: string) => {
+    updateField(
+      'children',
+      node.children.map((c) => (c.id === childId ? { ...c, title: nextTitle } : c))
+    );
   };
 
   const handleNumericAdd = (delta: number) => {
@@ -927,40 +951,175 @@ export function AnchoredPopover({
             </div>
           )}
 
-          {/* Essential Properties: Janela & Cor */}
+          {/* Essential Properties: Janela (or Contínua Duração/Horário) & Cor */}
           <div className="notion-props">
-            <div className="notion-prop-row">
-              <span className="notion-prop-label">Janela</span>
-              <div className="schedule-inputs-wrap">
-                <input
-                  type="datetime-local"
-                  className="apple-datetime-input"
-                  value={node.startAt}
-                  onChange={(e) => {
-                    const nextStart = e.target.value;
-                    if (!nextStart) return;
-                    const nextEnd =
-                      node.endAt <= nextStart ? addHours(nextStart, 1) : node.endAt;
-                    onUpdate({ ...node, inbox: false, startAt: nextStart, endAt: nextEnd });
-                  }}
-                />
-                <span className="schedule-arrow">→</span>
-                <input
-                  type="datetime-local"
-                  className="apple-datetime-input"
-                  min={node.startAt}
-                  value={node.endAt}
-                  onChange={(e) => {
-                    const nextEnd = e.target.value;
-                    if (!nextEnd) return;
-                    onUpdate({ ...node, inbox: false, endAt: nextEnd < node.startAt ? node.startAt : nextEnd });
-                  }}
-                />
-                <span className="duration-pill tabular-nums">
-                  {formatDurationHuman(node.startAt, node.endAt)}
-                </span>
+            {node.kind === 'continuous' && !parentNode ? (
+              <>
+                <div className="notion-prop-row">
+                  <span className="notion-prop-label">Duração</span>
+                  <div className="continuous-schedule-controls">
+                    <div className="anchored-kind-pill-switch">
+                      <button
+                        type="button"
+                        className={node.indefinite ? 'active' : ''}
+                        onClick={() => updateField('indefinite', true)}
+                        title="Repete continuamente sem data final"
+                      >
+                        ∞ Sem fim
+                      </button>
+                      <button
+                        type="button"
+                        className={!node.indefinite ? 'active' : ''}
+                        onClick={() =>
+                          onUpdate({
+                            ...node,
+                            indefinite: false,
+                            endAt:
+                              node.endAt <= addHours(node.startAt, 24)
+                                ? addDays(node.startAt, 21)
+                                : node.endAt,
+                          })
+                        }
+                        title="Definir uma data final na timeline"
+                      >
+                        Até data
+                      </button>
+                    </div>
+
+                    <div className="continuous-dates-row">
+                      <input
+                        type="date"
+                        className="apple-datetime-input"
+                        aria-label="Data de início"
+                        value={node.startAt.slice(0, 10)}
+                        onChange={(e) => {
+                          const nextDate = e.target.value;
+                          if (!nextDate) return;
+                          const timePart = node.dailyTime || node.startAt.slice(11, 16) || '09:00';
+                          const nextStart = `${nextDate}T${timePart}`;
+                          const nextEnd =
+                            node.endAt <= nextStart ? addDays(nextStart, 21) : node.endAt;
+                          onUpdate({ ...node, inbox: false, startAt: nextStart, endAt: nextEnd });
+                        }}
+                      />
+                      {node.indefinite ? (
+                        <span className="continuous-infinite-pill">Repete continuamente</span>
+                      ) : (
+                        <>
+                          <span className="schedule-arrow">→</span>
+                          <input
+                            type="date"
+                            className="apple-datetime-input"
+                            aria-label="Data final"
+                            min={node.startAt.slice(0, 10)}
+                            value={node.endAt.slice(0, 10)}
+                            onChange={(e) => {
+                              const nextDate = e.target.value;
+                              if (!nextDate) return;
+                              const timePart = node.endAt.slice(11, 16) || '23:59';
+                              const nextEnd = `${nextDate}T${timePart}`;
+                              onUpdate({
+                                ...node,
+                                inbox: false,
+                                endAt: nextEnd < node.startAt ? node.startAt : nextEnd,
+                              });
+                            }}
+                          />
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="notion-prop-row">
+                  <span className="notion-prop-label">Horário</span>
+                  <div className="continuous-time-row">
+                    <input
+                      type="time"
+                      className="apple-datetime-input"
+                      aria-label="Horário diário de início"
+                      value={node.dailyTime ?? ''}
+                      onChange={(e) => {
+                        const t = e.target.value;
+                        const nextStart = `${node.startAt.slice(0, 10)}T${t || '09:00'}`;
+                        onUpdate({
+                          ...node,
+                          dailyTime: t || undefined,
+                          dailyEndTime: t ? node.dailyEndTime : undefined,
+                          startAt: nextStart,
+                        });
+                      }}
+                    />
+                    {node.dailyTime ? (
+                      <>
+                        <span className="schedule-arrow">até</span>
+                        <input
+                          type="time"
+                          className="apple-datetime-input"
+                          aria-label="Horário diário de término"
+                          value={node.dailyEndTime ?? ''}
+                          onChange={(e) =>
+                            onUpdate({
+                              ...node,
+                              dailyEndTime: e.target.value || undefined,
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="continuous-time-clear-btn"
+                          title="Remover horário fixo"
+                          onClick={() =>
+                            onUpdate({
+                              ...node,
+                              dailyTime: undefined,
+                              dailyEndTime: undefined,
+                            })
+                          }
+                        >
+                          <X size={11} />
+                        </button>
+                      </>
+                    ) : (
+                      <span className="continuous-infinite-pill">Sem horário fixo (qualquer hora)</span>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="notion-prop-row">
+                <span className="notion-prop-label">Janela</span>
+                <div className="schedule-inputs-wrap">
+                  <input
+                    type="datetime-local"
+                    className="apple-datetime-input"
+                    value={node.startAt}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      if (!nextStart) return;
+                      const nextEnd =
+                        node.endAt <= nextStart ? addHours(nextStart, 1) : node.endAt;
+                      onUpdate({ ...node, inbox: false, startAt: nextStart, endAt: nextEnd });
+                    }}
+                  />
+                  <span className="schedule-arrow">→</span>
+                  <input
+                    type="datetime-local"
+                    className="apple-datetime-input"
+                    min={node.startAt}
+                    value={node.endAt}
+                    onChange={(e) => {
+                      const nextEnd = e.target.value;
+                      if (!nextEnd) return;
+                      onUpdate({ ...node, inbox: false, endAt: nextEnd < node.startAt ? node.startAt : nextEnd });
+                    }}
+                  />
+                  <span className="duration-pill tabular-nums">
+                    {formatDurationHuman(node.startAt, node.endAt)}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="notion-prop-row">
               <span className="notion-prop-label">Cor</span>
@@ -986,10 +1145,22 @@ export function AnchoredPopover({
           {/* Subtasks / Numeric Section */}
           <div className="card-section">
             <div className="card-section-header">
-              <span className="card-section-title">
-                {node.mode === 'checklist'
-                  ? `Subtarefas (${node.children.filter((c) => getTaskProgress(c, nowAt) === 100).length}/${node.children.length})`
-                  : 'Meta numérica'}
+              <span className="card-section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {node.mode === 'checklist' ? (
+                  node.kind === 'continuous' ? (
+                    <>
+                      <span>
+                        Subtarefas ({node.children.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length}/
+                        {node.children.length} hoje)
+                      </span>
+                      <span className="continuous-cycle-sub-badge">Reinicia por ciclo</span>
+                    </>
+                  ) : (
+                    `Subtarefas (${node.children.filter((c) => getTaskProgress(c, nowAt) === 100).length}/${node.children.length})`
+                  )
+                ) : (
+                  'Meta numérica'
+                )}
               </span>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1048,7 +1219,12 @@ export function AnchoredPopover({
               <div className="trello-checklist">
                 {node.children.map((child) => {
                   const cProg = getTaskProgress(child, nowAt);
-                  const cDone = child.children.length > 0 ? cProg === 100 : child.done;
+                  const cDone =
+                    node.kind === 'continuous'
+                      ? isContinuousChildDoneOnDate(child, nowAt)
+                      : child.children.length > 0
+                      ? cProg === 100
+                      : child.done;
                   return (
                     <div key={child.id} className={`trello-check-row ${cDone ? 'done' : ''}`}>
                       <button
@@ -1065,18 +1241,32 @@ export function AnchoredPopover({
                         {cDone && <Check size={12} />}
                       </button>
 
+                      <input
+                        type="text"
+                        className="trello-child-title-input"
+                        value={child.title}
+                        placeholder="Nome da subtarefa..."
+                        onChange={(e) => handleUpdateChildTitle(child.id, e.target.value)}
+                      />
+
+                      {child.isMilestone && (
+                        <Diamond size={11} className="trello-child-milestone-dot" aria-label="Marco" />
+                      )}
+
+                      {child.children.length > 0 && (
+                        <span className="trello-child-count tabular-nums">
+                          {cProg}% · {child.children.length}
+                        </span>
+                      )}
+
                       <button
                         type="button"
-                        className="trello-child-open-btn"
+                        className="trello-child-detail-btn"
                         onClick={() => onSelectNode(child.id, anchorRect)}
-                        title="Abrir detalhes desta mini-tarefa"
+                        title="Abrir detalhes, data e marco"
+                        aria-label={`Abrir detalhes de ${child.title}`}
                       >
-                        <span className="trello-child-title">{child.title}</span>
-                        {child.children.length > 0 && (
-                          <span className="trello-child-count tabular-nums">
-                            {cProg}% · {child.children.length}
-                          </span>
-                        )}
+                        <ChevronRight size={13} />
                       </button>
 
                       <button
@@ -1839,60 +2029,64 @@ export function AnchoredPopover({
               </div>
 
               {/* Quick Utility Actions */}
-              {!parentNode && (
-                <div className="popover-utility-row">
-                  <button
-                    type="button"
-                    className={`details-visibility-pill ${node.pinned ? 'active' : ''}`}
-                    onClick={() => updateField('pinned', !node.pinned)}
-                  >
-                    <Pin size={11} /> {node.pinned ? 'Fixada' : 'Fixar'}
-                  </button>
-                  <button
-                    type="button"
-                    className={`details-visibility-pill ${node.soloRow ? 'active' : ''}`}
-                    title={
-                      node.soloRow || node.laneGroupId
-                        ? 'Voltar a empacotar automaticamente na timeline'
-                        : 'Reservar uma linha exclusiva só para esta tarefa'
-                    }
-                    onClick={() =>
-                      onUpdate({
-                        ...node,
-                        laneGroupId: undefined,
-                        soloRow: !node.soloRow,
-                      })
-                    }
-                  >
-                    <Layers size={11} /> {node.soloRow ? 'Auto-linha' : 'Linha própria'}
-                  </button>
-                  {node.kind === 'deadline' && (
+              <div className="popover-utility-row">
+                {!parentNode && (
+                  <>
                     <button
                       type="button"
-                      className={`details-visibility-pill ${node.isMilestone ? 'active' : ''}`}
-                      onClick={() => updateField('isMilestone', !node.isMilestone)}
+                      className={`details-visibility-pill ${node.pinned ? 'active' : ''}`}
+                      onClick={() => updateField('pinned', !node.pinned)}
                     >
-                      <Diamond size={11} /> Marco
+                      <Pin size={11} /> {node.pinned ? 'Fixada' : 'Fixar'}
                     </button>
-                  )}
-                  <button type="button" className="details-visibility-pill" onClick={() => onDuplicate(node.id)}>
-                    <Copy size={11} /> Duplicar
+                    <button
+                      type="button"
+                      className={`details-visibility-pill ${node.soloRow ? 'active' : ''}`}
+                      title={
+                        node.soloRow || node.laneGroupId
+                          ? 'Voltar a empacotar automaticamente na timeline'
+                          : 'Reservar uma linha exclusiva só para esta tarefa'
+                      }
+                      onClick={() =>
+                        onUpdate({
+                          ...node,
+                          laneGroupId: undefined,
+                          soloRow: !node.soloRow,
+                        })
+                      }
+                    >
+                      <Layers size={11} /> {node.soloRow ? 'Auto-linha' : 'Linha própria'}
+                    </button>
+                  </>
+                )}
+                {node.kind === 'deadline' && (
+                  <button
+                    type="button"
+                    className={`details-visibility-pill ${node.isMilestone ? 'active' : ''}`}
+                    onClick={() => updateField('isMilestone', !node.isMilestone)}
+                  >
+                    <Diamond size={11} /> Marco
                   </button>
+                )}
+                <button type="button" className="details-visibility-pill" onClick={() => onDuplicate(node.id)}>
+                  <Copy size={11} /> Duplicar
+                </button>
+                {!parentNode && (
                   <button type="button" className="details-visibility-pill" onClick={() => onSaveTemplate(node)}>
                     <Sparkles size={11} /> Template
                   </button>
-                  <button
-                    type="button"
-                    className="details-visibility-pill"
-                    onClick={() => {
-                      updateField('archived', true);
-                      onClose();
-                    }}
-                  >
-                    <Archive size={11} /> Arquivar
-                  </button>
-                </div>
-              )}
+                )}
+                <button
+                  type="button"
+                  className="details-visibility-pill"
+                  onClick={() => {
+                    updateField('archived', true);
+                    onClose();
+                  }}
+                >
+                  <Archive size={11} /> Arquivar
+                </button>
+              </div>
             </div>
           )}
         </div>

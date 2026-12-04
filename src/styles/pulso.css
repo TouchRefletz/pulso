@@ -5112,6 +5112,8 @@ textarea {
   .anchored-popover input[type="text"],
   .anchored-popover input[type="number"],
   .anchored-popover input[type="datetime-local"],
+  .anchored-popover input[type="date"],
+  .anchored-popover input[type="time"],
   .anchored-popover textarea,
   .anchored-popover select,
   .topbar-filter-popover select {
@@ -5271,4 +5273,146 @@ textarea {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* Inline Subtask Editing, Continuous Time/Infinite Controls & Subtask Milestones */
+.trello-child-title-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 3px 6px;
+  border-radius: 6px;
+  outline: none;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.trello-child-title-input:hover {
+  background: rgba(128, 128, 128, 0.08);
+}
+
+.trello-child-title-input:focus {
+  background: rgba(128, 128, 128, 0.14);
+  border-color: rgba(10, 132, 255, 0.45);
+}
+
+.trello-check-row.done .trello-child-title-input {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.trello-child-milestone-dot {
+  color: var(--apple-blue);
+  flex-shrink: 0;
+}
+
+.trello-child-detail-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: background 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.trello-child-detail-btn:hover {
+  opacity: 1;
+  color: var(--text-primary);
+  background: rgba(128, 128, 128, 0.16);
+}
+
+.continuous-schedule-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.continuous-dates-row,
+.continuous-time-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.continuous-infinite-pill {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: rgba(128, 128, 128, 0.09);
+  border: 1px dashed var(--hairline);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+
+.continuous-time-clear-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: rgba(128, 128, 128, 0.1);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.continuous-time-clear-btn:hover {
+  color: var(--apple-red);
+  border-color: rgba(255, 69, 58, 0.45);
+}
+
+.continuous-cycle-sub-badge {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--apple-green);
+  background: rgba(48, 209, 88, 0.12);
+  border: 1px solid rgba(48, 209, 88, 0.25);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.details-cycle-caption {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(48, 209, 88, 0.9);
+  margin-bottom: 5px;
+  white-space: nowrap;
+}
+
+.detail-sub-bar.is-milestone {
+  border-style: dashed;
+  border-radius: 999px;
+  padding-right: 10px;
+}
+
+.bar-daily-time-chip,
+.bar-infinite-chip {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.14);
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.bar-infinite-chip {
+  font-size: 11px;
+  padding: 0 6px;
 }

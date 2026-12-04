@@ -162,6 +162,9 @@ export function syncAncestorBounds(nodes: TaskNode[], childId: string): TaskNode
       return node;
     }
     const nextChildren = syncAncestorBounds(node.children, childId);
+    if (node.kind === 'continuous') {
+      return nextChildren !== node.children ? { ...node, children: nextChildren } : node;
+    }
     let minStart = node.startAt;
     let maxEnd = node.endAt;
     for (const c of nextChildren) {

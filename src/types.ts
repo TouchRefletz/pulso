@@ -96,6 +96,9 @@ export interface TaskNode {
   endAt: string;   // Local YYYY-MM-DDTHH:mm
   expanded?: boolean;
   isMilestone?: boolean;
+  indefinite?: boolean;       // For continuous tasks with no end date
+  dailyTime?: string;         // Optional HH:mm start time for recurring cycles
+  dailyEndTime?: string;      // Optional HH:mm end time for recurring cycles
   recurrence?: RecurrenceRule;
   completedDates?: string[]; // YYYY-MM-DD cycle check-ins for continuous tasks
   restDates?: string[];      // YYYY-MM-DD rest days without breaking streak

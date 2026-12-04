@@ -62,20 +62,78 @@ export function getScheduledDatesInRange(
   return out;
 }
 
-export function toggleCycleCheckin(node: TaskNode, dateIso: string): TaskNode {
+export function isContinuousChildDoneOnDate(child: TaskNode, dateIso: string): boolean {
   const day = dateIso.slice(0, 10);
-  const completed = new Set(node.completedDates ?? []);
-  const rest = new Set(node.restDates ?? []);
-  if (completed.has(day)) {
-    completed.delete(day);
-  } else {
+  return (child.completedDates ?? []).some((d) => d.slice(0, 10) === day);
+}
+
+function setNodeCompletedDate(node: TaskNode, day: string, checked: boolean): TaskNode {
+  const completed = new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
+  const rest = new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
+  if (checked) {
     completed.add(day);
     rest.delete(day);
+  } else {
+    completed.delete(day);
   }
   return {
     ...node,
     completedDates: Array.from(completed).sort(),
     restDates: Array.from(rest).sort(),
+  };
+}
+
+export function toggleContinuousChildCheckin(
+  parent: TaskNode,
+  childId: string,
+  dateIso: string
+): TaskNode {
+  const day = dateIso.slice(0, 10);
+  const nextChildren = parent.children.map((c) => {
+    if (c.id !== childId) return c;
+    const wasDone = isContinuousChildDoneOnDate(c, day);
+    return setNodeCompletedDate(c, day, !wasDone);
+  });
+
+  const allChildrenDone =
+    nextChildren.length > 0 && nextChildren.every((c) => isContinuousChildDoneOnDate(c, day));
+
+  const parentCompleted = new Set((parent.completedDates ?? []).map((d) => d.slice(0, 10)));
+  const parentRest = new Set((parent.restDates ?? []).map((d) => d.slice(0, 10)));
+  if (allChildrenDone) {
+    parentCompleted.add(day);
+    parentRest.delete(day);
+  } else {
+    parentCompleted.delete(day);
+  }
+
+  return {
+    ...parent,
+    completedDates: Array.from(parentCompleted).sort(),
+    restDates: Array.from(parentRest).sort(),
+    children: nextChildren,
+  };
+}
+
+export function toggleCycleCheckin(node: TaskNode, dateIso: string): TaskNode {
+  const day = dateIso.slice(0, 10);
+  const completed = new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
+  const rest = new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
+  const checking = !completed.has(day);
+  if (checking) {
+    completed.add(day);
+    rest.delete(day);
+  } else {
+    completed.delete(day);
+  }
+  return {
+    ...node,
+    completedDates: Array.from(completed).sort(),
+    restDates: Array.from(rest).sort(),
+    children:
+      node.children.length > 0
+        ? node.children.map((c) => setNodeCompletedDate(c, day, checking))
+        : node.children,
   };
 }
 

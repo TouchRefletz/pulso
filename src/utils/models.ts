@@ -15,6 +15,7 @@ import {
   formatShortWeekday,
   getContinuousCycleRange,
   getNextScheduledDate,
+  isContinuousChildDoneOnDate,
 } from './recurrence';
 
 export interface ColorThemeSpec {
@@ -289,7 +290,11 @@ export function getTaskProgress(node: TaskNode, nowAt: string = nowLocalDateTime
     return Math.min(100, Math.round((current / target) * 100));
   }
 
-  if (node.kind === 'continuous' && node.children.length === 0) {
+  if (node.kind === 'continuous') {
+    if (node.mode === 'checklist' && node.children.length > 0) {
+      const doneToday = node.children.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length;
+      return Math.round((doneToday / node.children.length) * 100);
+    }
     return computeContinuousProgress(node, nowAt);
   }
 
@@ -301,8 +306,13 @@ export function getTaskProgress(node: TaskNode, nowAt: string = nowLocalDateTime
   return Math.round(total / node.children.length);
 }
 
-export function getTaskNowRatio(node: TaskNode, nowAt: string): number {
-  const total = Math.max(0.25, diffHours(node.startAt, node.endAt));
+export function getTaskNowRatio(
+  node: TaskNode,
+  nowAt: string,
+  endAtOverride?: string
+): number {
+  const effectiveEnd = endAtOverride ?? node.endAt;
+  const total = Math.max(0.25, diffHours(node.startAt, effectiveEnd));
   const elapsed = diffHours(node.startAt, nowAt);
   return Math.max(0, Math.min(1, elapsed / total));
 }
