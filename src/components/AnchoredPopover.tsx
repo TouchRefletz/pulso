@@ -25,17 +25,19 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type {
-  AnchorRect,
-  ColorTheme,
-  EnergyLevel,
-  PatternStyle,
-  RecurrenceFreq,
-  TaskKind,
-  TaskNode,
-  TaskPriority,
-  TaskStatus,
-  UrgencyModel,
+import {
+  type AnchorRect,
+  type ColorTheme,
+  DEFAULT_LIST_NAME,
+  type EnergyLevel,
+  type PatternStyle,
+  type RecurrenceFreq,
+  type TaskKind,
+  type TaskNode,
+  type TaskPriority,
+  type TaskStatus,
+  type UrgencyModel,
+  getTaskListName,
 } from '../types';
 import {
   COLOR_THEMES,
@@ -73,7 +75,9 @@ import { addDays, addHours, diffHours, formatDurationHuman } from '../utils/time
 interface AnchoredPopoverProps {
   node: TaskNode;
   allRootTasks: TaskNode[];
+  allLists: string[];
   ancestorPath: TaskNode[];
+  onCreateList: (name: string) => void;
   nowAt: string;
   anchorRect: AnchorRect;
   autoFocusTitle?: boolean;
@@ -105,7 +109,9 @@ const WEEKDAY_BTNS = [
 export function AnchoredPopover({
   node,
   allRootTasks,
+  allLists,
   ancestorPath,
+  onCreateList,
   nowAt,
   anchorRect,
   autoFocusTitle,
@@ -149,6 +155,8 @@ export function AnchoredPopover({
   const [previewNotes, setPreviewNotes] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [editingNumericConfig, setEditingNumericConfig] = useState(false);
+  const [creatingListInline, setCreatingListInline] = useState(false);
+  const [inlineListName, setInlineListName] = useState('');
   const [coords, setCoords] = useState<{
     top: number;
     left: number;
@@ -1140,6 +1148,94 @@ export function AnchoredPopover({
                 })}
               </div>
             </div>
+
+            {!parentNode && (
+              <div className="notion-prop-row">
+                <span className="notion-prop-label">Lista</span>
+                <div className="popover-list-controls">
+                  {!creatingListInline ? (
+                    <div className="popover-list-row">
+                      <select
+                        className="apple-small-select dep-select-full"
+                        aria-label="Lista da tarefa"
+                        value={getTaskListName(node)}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          updateField('space', v === DEFAULT_LIST_NAME ? undefined : v);
+                        }}
+                      >
+                        {allLists.map((listName) => (
+                          <option key={listName} value={listName}>
+                            {listName}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="popover-list-add-btn"
+                        title="Criar nova lista"
+                        aria-label="Criar nova lista"
+                        onClick={() => setCreatingListInline(true)}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="popover-list-row">
+                      <input
+                        type="text"
+                        className="apple-small-input"
+                        style={{ flex: 1, minWidth: 0 }}
+                        placeholder="Nome da lista (ex: Vontades)"
+                        autoFocus
+                        value={inlineListName}
+                        onChange={(e) => setInlineListName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const clean = inlineListName.trim();
+                            if (!clean) return;
+                            onCreateList(clean);
+                            updateField('space', clean === DEFAULT_LIST_NAME ? undefined : clean);
+                            setInlineListName('');
+                            setCreatingListInline(false);
+                          } else if (e.key === 'Escape') {
+                            setCreatingListInline(false);
+                            setInlineListName('');
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="trello-add-sub-btn"
+                        disabled={!inlineListName.trim()}
+                        onClick={() => {
+                          const clean = inlineListName.trim();
+                          if (!clean) return;
+                          onCreateList(clean);
+                          updateField('space', clean === DEFAULT_LIST_NAME ? undefined : clean);
+                          setInlineListName('');
+                          setCreatingListInline(false);
+                        }}
+                      >
+                        OK
+                      </button>
+                      <button
+                        type="button"
+                        className="continuous-time-clear-btn"
+                        onClick={() => {
+                          setCreatingListInline(false);
+                          setInlineListName('');
+                        }}
+                        aria-label="Cancelar nova lista"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Subtasks / Numeric Section */}
@@ -1725,18 +1821,10 @@ export function AnchoredPopover({
               </div>
 
               <div className="notion-props">
-                {/* Space + Priority + Status + Marco */}
+                {/* Priority + Status */}
                 <div className="notion-prop-row">
                   <span className="notion-prop-label">Meta</span>
                   <div className="meta-trio-row">
-                    <input
-                      type="text"
-                      className="apple-small-input"
-                      style={{ flex: 1, minWidth: 80 }}
-                      placeholder="Espaço (ex: Estudos)"
-                      value={node.space ?? ''}
-                      onChange={(e) => updateField('space', e.target.value)}
-                    />
                     <select
                       className="apple-small-select"
                       value={node.priority ?? 3}

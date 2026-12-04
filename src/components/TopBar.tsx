@@ -16,6 +16,7 @@ import {
   Inbox,
   Kanban,
   Keyboard,
+  ListFilter,
   Maximize,
   MoreHorizontal,
   Palette,
@@ -24,15 +25,17 @@ import {
   SlidersHorizontal,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
-import type {
-  AppView,
-  GroupByMode,
-  SavedView,
-  SortByMode,
-  TaskKind,
-  TaskNode,
-  ThemeMode,
+import {
+  type AppView,
+  DEFAULT_LIST_NAME,
+  type GroupByMode,
+  type SavedView,
+  type SortByMode,
+  type TaskKind,
+  type TaskNode,
+  type ThemeMode,
 } from '../types';
 
 export type ZoomPreset = 'hours' | 'days' | 'week' | 'month';
@@ -74,6 +77,14 @@ interface TopBarProps {
   tagFilter: string | 'all';
   availableSpaces: string[];
   availableTags: string[];
+  allLists: string[];
+  listCounts: Record<string, number>;
+  hiddenLists: string[];
+  onToggleListVisibility: (name: string) => void;
+  onSoloList: (name: string) => void;
+  onShowAllLists: () => void;
+  onCreateList: (name: string) => void;
+  onDeleteList: (name: string) => void;
   groupBy: GroupByMode;
   sortBy: SortByMode;
   compactMode: boolean;
@@ -123,6 +134,14 @@ export function TopBar({
   tagFilter,
   availableSpaces,
   availableTags,
+  allLists,
+  listCounts,
+  hiddenLists,
+  onToggleListVisibility,
+  onSoloList,
+  onShowAllLists,
+  onCreateList,
+  onDeleteList,
   groupBy,
   sortBy,
   compactMode,
@@ -155,6 +174,8 @@ export function TopBar({
 }: TopBarProps) {
   const headerRef = useRef<HTMLElement>(null);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [listsOpen, setListsOpen] = useState(false);
+  const [newListName, setNewListName] = useState('');
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterAdvancedOpen, setFilterAdvancedOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -173,17 +194,28 @@ export function TopBar({
   }, []);
 
   useEffect(() => {
-    if (!menuOpen && !filterOpen && !viewMenuOpen) return;
+    if (!menuOpen && !filterOpen && !viewMenuOpen && !listsOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMenuOpen(false);
         setFilterOpen(false);
         setViewMenuOpen(false);
+        setListsOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [menuOpen, filterOpen, viewMenuOpen]);
+  }, [menuOpen, filterOpen, viewMenuOpen, listsOpen]);
+
+  const visibleLists = allLists.filter((l) => !hiddenLists.includes(l));
+  const listsLabel =
+    hiddenLists.length === 0
+      ? 'Listas'
+      : visibleLists.length === 1
+      ? visibleLists[0].length > 14
+        ? `${visibleLists[0].slice(0, 12)}…`
+        : visibleLists[0]
+      : `Listas (${visibleLists.length}/${allLists.length})`;
 
   const activePreset = ZOOM_PRESETS.reduce((closest, preset) => {
     const dCurr = Math.abs(Math.log(preset.pxPerHour) - Math.log(pxPerHour));
@@ -233,6 +265,7 @@ export function TopBar({
                 onClick={() => {
                   setFilterOpen(false);
                   setMenuOpen(false);
+                  setListsOpen(false);
                   setViewMenuOpen((v) => !v);
                 }}
               >
@@ -344,6 +377,117 @@ export function TopBar({
           </button>
         )}
 
+        <div className="topbar-menu-wrap">
+          <button
+            type="button"
+            className={`topbar-icon-btn ${listsOpen ? 'open' : ''}`}
+            onClick={() => {
+              setViewMenuOpen(false);
+              setFilterOpen(false);
+              setMenuOpen(false);
+              setListsOpen((v) => !v);
+            }}
+            aria-expanded={listsOpen}
+            aria-label="Gerenciar listas"
+            title="Filtrar e organizar listas na timeline"
+          >
+            <ListFilter size={13} />
+            <span className="topbar-btn-label">{listsLabel}</span>
+            {hiddenLists.length > 0 && <span className="topbar-filter-dot" aria-hidden="true" />}
+          </button>
+
+          {listsOpen && (
+            <>
+              <div className="popover-clickaway" onClick={() => setListsOpen(false)} />
+              <div className="topbar-lists-popover" role="dialog" aria-label="Listas de tarefas">
+                <div className="lists-pop-header">
+                  <span className="filter-pop-label">Listas na Timeline</span>
+                  {hiddenLists.length > 0 && (
+                    <button
+                      type="button"
+                      className="lists-show-all-btn"
+                      onClick={onShowAllLists}
+                    >
+                      Mostrar todas
+                    </button>
+                  )}
+                </div>
+
+                <div className="lists-pop-rows">
+                  {allLists.map((name) => {
+                    const isVisible = !hiddenLists.includes(name);
+                    const isSolo = isVisible && visibleLists.length === 1;
+                    const count = listCounts[name] ?? 0;
+                    const isDefault = name === DEFAULT_LIST_NAME;
+                    return (
+                      <div key={name} className={`lists-pop-row ${!isVisible ? 'hidden-row' : ''}`}>
+                        <button
+                          type="button"
+                          className={`lists-vis-btn ${isVisible ? 'visible' : ''}`}
+                          onClick={() => onToggleListVisibility(name)}
+                          title={isVisible ? `Ocultar "${name}"` : `Mostrar "${name}"`}
+                          aria-label={isVisible ? `Ocultar ${name}` : `Mostrar ${name}`}
+                        >
+                          {isVisible ? <Eye size={13} /> : <EyeOff size={13} />}
+                        </button>
+
+                        <button
+                          type="button"
+                          className={`lists-name-btn ${isSolo ? 'solo' : ''}`}
+                          onClick={() => onSoloList(name)}
+                          title={isSolo ? 'Voltar a mostrar todas' : `Ver apenas "${name}"`}
+                        >
+                          <span className="lists-name-text">{name}</span>
+                          {isDefault && <span className="lists-default-tag">Padrão</span>}
+                          <span className="lists-count-pill tabular-nums">{count}</span>
+                        </button>
+
+                        {!isDefault && (
+                          <button
+                            type="button"
+                            className="lists-del-btn"
+                            onClick={() => onDeleteList(name)}
+                            title={`Excluir "${name}" (move itens para ${DEFAULT_LIST_NAME})`}
+                            aria-label={`Excluir lista ${name}`}
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <form
+                  className="lists-create-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!newListName.trim()) return;
+                    onCreateList(newListName);
+                    setNewListName('');
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="apple-small-input"
+                    style={{ flex: 1, minWidth: 0 }}
+                    placeholder="+ Nova lista (ex: Vontades)..."
+                    value={newListName}
+                    onChange={(e) => setNewListName(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="trello-add-sub-btn"
+                    disabled={!newListName.trim()}
+                  >
+                    Criar
+                  </button>
+                </form>
+              </div>
+            </>
+          )}
+        </div>
+
         {activeView === 'timeline' && (
           <div className="topbar-menu-wrap">
             <button
@@ -351,6 +495,7 @@ export function TopBar({
               className={`topbar-icon-btn ${filterOpen ? 'open' : ''}`}
               onClick={() => {
                 setViewMenuOpen(false);
+                setListsOpen(false);
                 setMenuOpen(false);
                 setFilterOpen((v) => !v);
               }}
@@ -523,6 +668,7 @@ export function TopBar({
             className={`topbar-icon-btn compact ${menuOpen || inboxOpen ? 'open' : ''}`}
             onClick={() => {
               setViewMenuOpen(false);
+              setListsOpen(false);
               setFilterOpen(false);
               setMenuOpen((v) => !v);
             }}

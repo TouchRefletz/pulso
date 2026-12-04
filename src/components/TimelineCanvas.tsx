@@ -16,14 +16,15 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import type {
-  AnchorRect,
-  EnergyLevel,
-  GroupByMode,
-  RoutineZone,
-  SortByMode,
-  TaskKind,
-  TaskNode,
+import {
+  type AnchorRect,
+  type EnergyLevel,
+  type GroupByMode,
+  type RoutineZone,
+  type SortByMode,
+  type TaskKind,
+  type TaskNode,
+  getTaskListName,
 } from '../types';
 import {
   addHours,
@@ -1038,7 +1039,7 @@ export function TimelineCanvas({
     if (groupBy === 'space') {
       const map = new Map<string, TaskNode[]>();
       for (const n of sorted) {
-        const key = n.space?.trim() || 'Sem espaço';
+        const key = getTaskListName(n);
         if (!map.has(key)) map.set(key, []);
         map.get(key)!.push(n);
       }

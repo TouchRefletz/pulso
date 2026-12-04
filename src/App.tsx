@@ -1,21 +1,23 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Minimize2, RotateCcw, X } from 'lucide-react';
-import type {
-  AmbientSound,
-  AnchorRect,
-  AppView,
-  EnergyLevel,
-  GroupByMode,
-  HistorySnapshot,
-  PulseSession,
-  PulseTimerMode,
-  RoutineZone,
-  SavedView,
-  SortByMode,
-  TaskKind,
-  TaskNode,
-  TaskTemplate,
-  ThemeMode,
+import {
+  type AmbientSound,
+  type AnchorRect,
+  type AppView,
+  DEFAULT_LIST_NAME,
+  type EnergyLevel,
+  type GroupByMode,
+  type HistorySnapshot,
+  type PulseSession,
+  type PulseTimerMode,
+  type RoutineZone,
+  type SavedView,
+  type SortByMode,
+  type TaskKind,
+  type TaskNode,
+  type TaskTemplate,
+  type ThemeMode,
+  getTaskListName,
 } from './types';
 import {
   DEFAULT_ROUTINE_ZONES,
@@ -93,6 +95,7 @@ const LEGACY_KEY = 'pulso_timeline_v4';
 const TEMPLATES_KEY = 'pulso_templates_v1';
 const SAVED_VIEWS_KEY = 'pulso_saved_views_v1';
 const THEME_KEY = 'pulso_theme_v1';
+const LISTS_KEY = 'pulso_lists_v1';
 const HIDE_COMPLETED_KEY = 'pulso_hide_completed_v1';
 const DAILY_GOAL_KEY = 'pulso_daily_goal_v1';
 const DAILY_FOCUS_KEY = 'pulso_daily_focus_v1';
@@ -165,6 +168,21 @@ function loadTheme(): ThemeMode {
   return 'obsidian';
 }
 
+function loadCustomLists(): string[] {
+  try {
+    const raw = localStorage.getItem(LISTS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
 function loadDailyFocus(todayIso: string): number {
   try {
     const raw = localStorage.getItem(DAILY_FOCUS_KEY);
@@ -190,6 +208,9 @@ export default function App() {
   const [snapshots, setSnapshots] = useState<HistorySnapshot[]>(loadLocalSnapshots);
   const [templates, setTemplates] = useState<TaskTemplate[]>(loadTemplates);
   const [savedViews, setSavedViews] = useState<SavedView[]>(loadSavedViews);
+  const [customLists, setCustomLists] = useState<string[]>(loadCustomLists);
+  // Always starts empty on open so every list is visible by default
+  const [hiddenLists, setHiddenLists] = useState<string[]>([]);
   const [activeSavedViewId, setActiveSavedViewId] = useState<string | null>('sv-all');
   const [routineZones, setRoutineZones] = useState<RoutineZone[]>(DEFAULT_ROUTINE_ZONES);
 
@@ -314,6 +335,14 @@ export default function App() {
   }, [savedViews]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(LISTS_KEY, JSON.stringify(customLists));
+    } catch {
+      // ignore
+    }
+  }, [customLists]);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
       localStorage.setItem(THEME_KEY, theme);
@@ -337,11 +366,12 @@ export default function App() {
       tasks: tasksRef.current,
       templates,
       savedViews,
+      customLists,
       routineZones,
       dailyGoalMinutes,
       theme,
     }),
-    [templates, savedViews, routineZones, dailyGoalMinutes, theme]
+    [templates, savedViews, customLists, routineZones, dailyGoalMinutes, theme]
   );
 
   const applyCloudSnapshot = useCallback((snap: PulsoCloudSnapshot) => {
@@ -350,6 +380,7 @@ export default function App() {
     setTasks(migrated);
     if (Array.isArray(snap.templates)) setTemplates(snap.templates);
     if (Array.isArray(snap.savedViews)) setSavedViews(snap.savedViews);
+    if (Array.isArray(snap.customLists)) setCustomLists(snap.customLists);
     if (Array.isArray(snap.routineZones) && snap.routineZones.length > 0) {
       setRoutineZones(snap.routineZones);
     }
@@ -385,6 +416,7 @@ export default function App() {
         tasks: tasksRef.current,
         templates,
         savedViews,
+        customLists,
         routineZones,
         dailyGoalMinutes,
         theme,
@@ -400,7 +432,7 @@ export default function App() {
     }, 2500);
 
     return () => window.clearTimeout(timer);
-  }, [tasks, templates, savedViews, routineZones, dailyGoalMinutes, theme]);
+  }, [tasks, templates, savedViews, customLists, routineZones, dailyGoalMinutes, theme]);
 
   // Auto-pull newer cloud state on mount / window focus
   const checkCloudUpdates = useCallback(
@@ -670,9 +702,46 @@ export default function App() {
     [focusedTask, tasks]
   );
 
+  const { allLists, listCounts } = useMemo(() => {
+    const extraSet = new Set<string>();
+    const counts: Record<string, number> = { [DEFAULT_LIST_NAME]: 0 };
+
+    customLists.forEach((l) => {
+      const name = l.trim();
+      if (name && name.toLowerCase() !== DEFAULT_LIST_NAME.toLowerCase()) {
+        extraSet.add(name);
+        if (counts[name] === undefined) counts[name] = 0;
+      }
+    });
+
+    tasks.forEach((t) => {
+      if (t.archived) return;
+      const name = getTaskListName(t);
+      if (name !== DEFAULT_LIST_NAME) extraSet.add(name);
+      if (!t.inbox) {
+        counts[name] = (counts[name] ?? 0) + 1;
+      }
+    });
+
+    const sortedExtras = Array.from(extraSet).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    return {
+      allLists: [DEFAULT_LIST_NAME, ...sortedExtras],
+      listCounts: counts,
+    };
+  }, [customLists, tasks]);
+
+  const soloVisibleList = useMemo(() => {
+    if (allLists.length === 0) return null;
+    const visible = allLists.filter((l) => !hiddenLists.includes(l));
+    return visible.length === 1 ? visible[0] : null;
+  }, [allLists, hiddenLists]);
+
   const displayedNodes = useMemo(
     () =>
       rawDisplayedNodes.filter((n) => {
+        if (!focusedTask && hiddenLists.length > 0 && hiddenLists.includes(getTaskListName(n))) {
+          return false;
+        }
         if (hideCompleted && n.kind === 'deadline' && getTaskProgress(n, nowAt) === 100) {
           return false;
         }
@@ -681,16 +750,60 @@ export default function App() {
         }
         return true;
       }),
-    [rawDisplayedNodes, hideCompleted, energyFilter, nowAt]
+    [rawDisplayedNodes, focusedTask, hiddenLists, hideCompleted, energyFilter, nowAt]
   );
 
-  const availableSpaces = useMemo(() => {
-    const s = new Set<string>();
-    displayedNodes.forEach((n) => {
-      if (n.space?.trim()) s.add(n.space.trim());
-    });
-    return Array.from(s);
-  }, [displayedNodes]);
+  const availableSpaces = allLists;
+
+  const handleToggleListVisibility = useCallback((listName: string) => {
+    setHiddenLists((prev) =>
+      prev.includes(listName) ? prev.filter((x) => x !== listName) : [...prev, listName]
+    );
+  }, []);
+
+  const handleSoloList = useCallback(
+    (listName: string) => {
+      setHiddenLists((prev) => {
+        const currentlyVisible = allLists.filter((l) => !prev.includes(l));
+        if (currentlyVisible.length === 1 && currentlyVisible[0] === listName) {
+          return [];
+        }
+        return allLists.filter((l) => l !== listName);
+      });
+    },
+    [allLists]
+  );
+
+  const handleShowAllLists = useCallback(() => {
+    setHiddenLists([]);
+  }, []);
+
+  const handleCreateList = useCallback(
+    (rawName: string) => {
+      const clean = rawName.trim();
+      if (!clean) return;
+      if (allLists.some((l) => l.toLowerCase() === clean.toLowerCase())) {
+        showToast(`Lista "${clean}" já existe`);
+        return;
+      }
+      setCustomLists((prev) => [...prev, clean]);
+      showToast(`Lista "${clean}" criada`);
+    },
+    [allLists, showToast]
+  );
+
+  const handleDeleteList = useCallback(
+    (listName: string) => {
+      if (listName === DEFAULT_LIST_NAME) return;
+      setCustomLists((prev) => prev.filter((l) => l !== listName));
+      setHiddenLists((prev) => prev.filter((l) => l !== listName));
+      commitTasks((prev) =>
+        prev.map((t) => (getTaskListName(t) === listName ? { ...t, space: undefined } : t))
+      );
+      showToast(`Lista "${listName}" excluída (itens movidos para ${DEFAULT_LIST_NAME})`);
+    },
+    [commitTasks, showToast]
+  );
 
   const availableTags = useMemo(() => {
     const t = new Set<string>();
@@ -1009,6 +1122,10 @@ export default function App() {
         kind: 'deadline',
         done: false,
         expanded: !parentNode,
+        space:
+          !effectiveParentId && soloVisibleList && soloVisibleList !== DEFAULT_LIST_NAME
+            ? soloVisibleList
+            : parentNode?.space,
         priority: 3,
         status: 'todo',
         startAt,
@@ -1054,6 +1171,10 @@ export default function App() {
         completedDates: [],
         done: false,
         expanded: false,
+        space:
+          !focusedTaskId && soloVisibleList && soloVisibleList !== DEFAULT_LIST_NAME
+            ? soloVisibleList
+            : focusedTask?.space,
         priority: 3,
         status: 'todo',
         startAt,
@@ -1631,6 +1752,14 @@ export default function App() {
           tagFilter={tagFilter}
           availableSpaces={availableSpaces}
           availableTags={availableTags}
+          allLists={allLists}
+          listCounts={listCounts}
+          hiddenLists={hiddenLists}
+          onToggleListVisibility={handleToggleListVisibility}
+          onSoloList={handleSoloList}
+          onShowAllLists={handleShowAllLists}
+          onCreateList={handleCreateList}
+          onDeleteList={handleDeleteList}
           groupBy={groupBy}
           sortBy={sortBy}
           compactMode={compactMode}
@@ -1991,7 +2120,9 @@ export default function App() {
         <AnchoredPopover
           node={activePopoverNode}
           allRootTasks={tasks}
+          allLists={allLists}
           ancestorPath={activePopoverPath}
+          onCreateList={handleCreateList}
           nowAt={nowAt}
           anchorRect={activePopover.rect}
           autoFocusTitle={activePopover.autoFocusTitle}

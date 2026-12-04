@@ -14,6 +14,7 @@ export interface PulsoCloudSnapshot {
   tasks: TaskNode[];
   templates: TaskTemplate[];
   savedViews: SavedView[];
+  customLists?: string[];
   routineZones: RoutineZone[];
   dailyGoalMinutes: number;
   theme: ThemeMode;

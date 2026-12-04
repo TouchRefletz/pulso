@@ -168,3 +168,13 @@ export interface HistorySnapshot {
   taskCount: number;
   tasks: TaskNode[];
 }
+
+export const DEFAULT_LIST_NAME = 'Caixa de Entrada';
+
+export function getTaskListName(node: { space?: string }): string {
+  const s = node.space?.trim();
+  if (!s || s.toLowerCase() === 'inbox' || s.toLowerCase() === 'caixa de entrada') {
+    return DEFAULT_LIST_NAME;
+  }
+  return s;
+}
