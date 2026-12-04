@@ -1922,10 +1922,22 @@ export function TimelineCanvas({
                                   0,
                                   Math.min(100, Number((nowRatio * 100).toFixed(2)))
                                 );
+                                const endOfTodayIso = toLocalDateTime(
+                                  new Date(startOfLocalDay(nowDate).getTime() + 86400000)
+                                );
+                                const endOfTodayRatio = Math.max(
+                                  0,
+                                  Math.min(
+                                    1,
+                                    diffMinutes(startAt, endOfTodayIso) /
+                                      Math.max(15, diffMinutes(startAt, endAt))
+                                  )
+                                );
+                                const exactEndOfTodayPct = Number((endOfTodayRatio * 100).toFixed(2));
                                 const visualFillPct =
                                   node.kind === 'continuous' && cycleUrgency
                                     ? cycleUrgency.state === 'done_today'
-                                      ? exactNowPct
+                                      ? exactEndOfTodayPct
                                       : Math.min(
                                           exactNowPct,
                                           Number((((progress / 100) * nowRatio) * 100).toFixed(2))
