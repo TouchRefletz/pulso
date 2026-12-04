@@ -184,7 +184,8 @@ function packChildrenIntoRowArrays(
       : child.endAt;
 
     const left = (diffMinutes(originIso, startAt) / 60) * pxPerHour - parentLeftPx;
-    const width = Math.max(36, (diffMinutes(startAt, endAt) / 60) * pxPerHour);
+    const rawChildWidth = (diffMinutes(startAt, endAt) / 60) * pxPerHour;
+    const width = rawChildWidth < 22 ? Math.max(8, Math.round(rawChildWidth)) : rawChildWidth;
 
     return {
       node: child,
@@ -202,7 +203,10 @@ function packChildrenIntoRowArrays(
   const rows: PackedNodeRowItem[][] = [];
 
   for (const item of mapped) {
-    const collisionRight = item.left + Math.max(item.width, 74);
+    const collisionRight =
+      item.width < 22
+        ? item.left + item.width + Math.min(180, item.node.title.length * 6.6 + 18)
+        : item.left + Math.max(item.width, 74);
     let assignedRow = -1;
     for (let r = 0; r < rowRightEdges.length; r++) {
       if (item.left >= rowRightEdges[r] + 6) {
@@ -559,8 +563,11 @@ export function TimelineCanvas({
     const syncViewport = (fromScrollEvent: boolean = false) => {
       rafId = 0;
       setViewport((prev) => {
-        if (prev.scrollLeft === el.scrollLeft && prev.width === el.clientWidth) return prev;
-        return { scrollLeft: el.scrollLeft, width: el.clientWidth || 1280 };
+        // Quantize scroll position (~12h steps) so the whole timeline does not re-render every scroll frame
+        const step = Math.max(48, pxPerHourRef.current * 12);
+        const widthNow = el.clientWidth || 1280;
+        if (prev.width === widthNow && Math.abs(prev.scrollLeft - el.scrollLeft) < step) return prev;
+        return { scrollLeft: el.scrollLeft, width: widthNow };
       });
 
       if (fromScrollEvent && el.scrollLeft > 40) {
@@ -600,10 +607,10 @@ export function TimelineCanvas({
     };
   }, [scrollContainerRef, pxPerHour, focusedTask?.id]);
 
-  const visibleStartHour = Math.max(0, Math.floor(viewport.scrollLeft / pxPerHour) - 24);
+  const visibleStartHour = Math.max(0, Math.floor(viewport.scrollLeft / pxPerHour / 24) * 24 - 24);
   const visibleEndHour = Math.min(
     totalHours,
-    Math.ceil((viewport.scrollLeft + viewport.width) / pxPerHour) + 24
+    Math.ceil((viewport.scrollLeft + viewport.width) / pxPerHour / 24) * 24 + 24
   );
 
   useEffect(() => {
@@ -613,6 +620,8 @@ export function TimelineCanvas({
     const endDt = new Date(originDate.getTime() + Math.max(startHr, endHr - 1) * 3600000);
     onVisiblePeriodChange(formatVisibleMonthRange(startDt, endDt));
   }, [viewport.scrollLeft, viewport.width, pxPerHour, originDate, totalHours, onVisiblePeriodChange]);
+
+  const loadNodes = useMemo(() => nodes.filter((n) => getTaskProgress(n) < 100), [nodes]);
 
   const visibleDays = useMemo(() => {
     const firstDayMidnight = startOfLocalDay(originDate);
@@ -658,7 +667,7 @@ export function TimelineCanvas({
       const leftPx = ((clampedStartMs - originDate.getTime()) / 3600000) * pxPerHour;
       const widthPx = ((clampedEndMs - clampedStartMs) / 3600000) * pxPerHour;
       const dayNum = dayStart.getDay();
-      const cog = computeDayCognitiveLoad(nodes, dayStart);
+      const cog = computeDayCognitiveLoad(loadNodes, dayStart, true);
 
       list.push({
         key: `${dayStart.getFullYear()}-${dayStart.getMonth()}-${dayStart.getDate()}`,
@@ -672,7 +681,7 @@ export function TimelineCanvas({
       });
     }
     return list;
-  }, [originDate, totalHours, visibleStartHour, visibleEndHour, pxPerHour, nowDate, nodes]);
+  }, [originDate, totalHours, visibleStartHour, visibleEndHour, pxPerHour, nowDate, loadNodes]);
 
   const tickStepMins = useMemo(() => {
     if (pxPerHour >= 110) return 30;
@@ -1307,6 +1316,7 @@ export function TimelineCanvas({
                   ? childProgress === 100
                   : child.done;
                 const childIsHolding = holdingNodeId === child.id;
+                const isMicroChild = !isContinuousParent && !child.isMilestone && childWidth < 22;
                 const renderChildWidth = child.isMilestone
                   ? Math.max(115, Math.min(220, child.title.length * 7.4 + 54))
                   : childWidth;
@@ -1318,7 +1328,7 @@ export function TimelineCanvas({
                     tabIndex={0}
                     className={`detail-sub-bar ${childDoneVisual ? 'done' : ''} ${
                       child.isMilestone ? 'is-milestone' : ''
-                    } ${isManipulating ? 'is-manipulating' : ''} ${
+                    } ${isMicroChild ? 'is-micro-tick' : ''} ${isManipulating ? 'is-manipulating' : ''} ${
                       childIsHolding ? 'is-holding' : ''
                     }`}
                     style={{
@@ -1408,7 +1418,7 @@ export function TimelineCanvas({
 
                     {childIsHolding && <div className="hold-progress-bar" />}
 
-                    {child.mode === 'checklist' && (
+                    {!isMicroChild && child.mode === 'checklist' && (
                       <button
                         type="button"
                         className={`detail-expand-btn ${child.expanded ? 'expanded' : ''}`}
@@ -1422,7 +1432,7 @@ export function TimelineCanvas({
                       </button>
                     )}
 
-                    {!childHasChildren && child.mode === 'checklist' && (
+                    {!isMicroChild && !childHasChildren && child.mode === 'checklist' && (
                       <button
                         type="button"
                         className={`detail-check-btn ${childDoneVisual ? 'checked' : ''}`}
@@ -1449,9 +1459,11 @@ export function TimelineCanvas({
                       />
                     )}
 
-                    <span className="detail-sub-title">{child.title}</span>
+                    <span className={isMicroChild ? 'detail-micro-label' : 'detail-sub-title'}>
+                      {child.title}
+                    </span>
 
-                    {!isContinuousParent && !child.isMilestone && (
+                    {!isContinuousParent && !child.isMilestone && !isMicroChild && (
                       <>
                         <div className="bar-edge-handle left" data-edge="start" />
                         <div className="bar-edge-handle right" data-edge="end" />

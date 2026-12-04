@@ -621,7 +621,8 @@ export function getEnergyWeight(energy?: EnergyLevel): number {
 
 export function computeDayCognitiveLoad(
   nodes: TaskNode[],
-  dayStart: Date
+  dayStart: Date,
+  nodesPreFiltered: boolean = false
 ): { count: number; loadScore: number; level: 'calm' | 'busy' | 'overload' } {
   const dayStartIso = toLocalDateTime(
     new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate(), 0, 0, 0, 0)
@@ -633,7 +634,7 @@ export function computeDayCognitiveLoad(
   let count = 0;
   let loadScore = 0;
   for (const n of nodes) {
-    if (n.startAt <= dayEndIso && n.endAt >= dayStartIso && getTaskProgress(n) < 100) {
+    if (n.startAt <= dayEndIso && n.endAt >= dayStartIso && (nodesPreFiltered || getTaskProgress(n) < 100)) {
       count += 1;
       loadScore += getEnergyWeight(n.energy);
     }

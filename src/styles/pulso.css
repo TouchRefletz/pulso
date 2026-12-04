@@ -926,7 +926,6 @@ textarea {
   top: 0;
   z-index: 20;
   background: var(--bg-chrome);
-  backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--hairline);
   touch-action: pan-x pan-y;
 }
@@ -5637,4 +5636,37 @@ textarea {
 .pure-task-bar.is-micro-tick .bar-sticky-inner,
 .pure-task-bar.is-micro-tick .bar-edge-handle {
   display: none;
+}
+
+/* Micro-tick representation for short subtasks */
+.detail-sub-bar.is-micro-tick {
+  border-radius: 999px;
+  padding: 0;
+  min-width: 8px;
+  overflow: visible;
+  background-color: rgba(255, 255, 255, 0.22) !important;
+}
+
+.detail-sub-bar.is-micro-tick.done {
+  background-color: rgba(48, 209, 88, 0.45) !important;
+}
+
+.detail-micro-label {
+  position: absolute;
+  left: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  pointer-events: none;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detail-sub-bar.is-micro-tick.done .detail-micro-label {
+  color: var(--text-muted);
+  text-decoration: line-through;
 }
