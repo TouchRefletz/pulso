@@ -1130,12 +1130,11 @@ textarea {
   gap: 5px;
   padding: 3px 8px;
   border-radius: 999px;
-  background: rgba(255, 69, 58, 0.16);
+  background: rgba(35, 16, 18, 0.92);
   border: 1px solid rgba(255, 69, 58, 0.45);
   color: #ff8a80;
   font-size: 10.5px;
   font-weight: 600;
-  backdrop-filter: blur(10px);
 }
 
 .now-overdue-pill button {
@@ -1216,7 +1215,6 @@ textarea {
   margin-left: 14px;
   border: 1px solid var(--hairline);
   background: var(--bg-chrome);
-  backdrop-filter: blur(12px);
   color: var(--text-secondary);
   font-size: 11px;
   font-weight: 600;

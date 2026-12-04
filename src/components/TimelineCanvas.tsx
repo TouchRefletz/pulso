@@ -398,17 +398,30 @@ export function TimelineCanvas({
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
+    let wheelPendingZoom: { zoom: number; anchorRatio: number } | null = null;
+    let wheelRafId: number | null = null;
+    const flushWheelZoom = () => {
+      wheelRafId = null;
+      if (!wheelPendingZoom) return;
+      const p = wheelPendingZoom;
+      wheelPendingZoom = null;
+      onChangeZoomAnchoredRef.current(p.zoom, p.anchorRatio);
+    };
     const onNativeWheel = (e: WheelEvent) => {
       if (e.altKey) {
         e.preventDefault();
         const rect = el.getBoundingClientRect();
         const anchorRatio = (e.clientX - rect.left) / Math.max(1, rect.width);
         const factor = e.deltaY < 0 ? 1.15 : 0.87;
+        const baseZoom = wheelPendingZoom ? wheelPendingZoom.zoom : pxPerHourRef.current;
         const next = Math.max(
           ZOOM_MIN,
-          Math.min(ZOOM_MAX, Number((pxPerHourRef.current * factor).toFixed(2)))
+          Math.min(ZOOM_MAX, Number((baseZoom * factor).toFixed(2)))
         );
-        onChangeZoomAnchoredRef.current(next, anchorRatio);
+        wheelPendingZoom = { zoom: next, anchorRatio };
+        if (wheelRafId === null) {
+          wheelRafId = requestAnimationFrame(flushWheelZoom);
+        }
         return;
       }
       // Translate vertical wheel into smooth horizontal scroll when canvas fits vertically or Shift is held
@@ -500,6 +513,7 @@ export function TimelineCanvas({
       el.removeEventListener('gesturestart', onGesturePrevent);
       el.removeEventListener('gesturechange', onGesturePrevent);
       if (pinchRafRef.current !== null) cancelAnimationFrame(pinchRafRef.current);
+      if (wheelRafId !== null) cancelAnimationFrame(wheelRafId);
     };
   }, [scrollContainerRef]);
   const holdVisualTimerRef = useRef<number | null>(null);
@@ -1918,6 +1932,17 @@ export function TimelineCanvas({
                                   ? Math.max(8, Math.round(rawWidthPx))
                                   : Math.max(22, rawWidthPx);
 
+                                const visLeftBound = visibleStartHour * pxPerHour - 240;
+                                const visRightBound = visibleEndHour * pxPerHour + 240;
+                                const renderLeftPx =
+                                  !isMicroTick && widthPx > 3200
+                                    ? Math.max(leftPx, visLeftBound)
+                                    : leftPx;
+                                const renderRightPx =
+                                  !isMicroTick && widthPx > 3200
+                                    ? Math.min(leftPx + widthPx, visRightBound)
+                                    : leftPx + widthPx;
+                                const renderWidthPx = Math.max(8, renderRightPx - renderLeftPx);
                                 const progress = getTaskProgress(node, nowAt);
                                 const nowRatio = getTaskNowRatio(node, nowAt, endAt);
                                 const overdue = isTaskOverdue(node, nowAt);
@@ -2062,8 +2087,8 @@ export function TimelineCanvas({
                                         hasConflict ? 'has-conflict' : ''
                                       }`}
                                       style={{
-                                        left: `${leftPx}px`,
-                                        width: `${widthPx}px`,
+                                        left: `${renderLeftPx}px`,
+                                        width: `${renderWidthPx}px`,
                                         background: gradientBg,
                                         borderColor: overdue
                                           ? 'rgba(255, 69, 58, 0.72)'
@@ -2226,8 +2251,9 @@ export function TimelineCanvas({
                                               ((parseLocalDateTime(`${dIso}T12:00`).getTime() -
                                                 parseLocalDateTime(startAt).getTime()) /
                                                 3600000) *
-                                              pxPerHour;
-                                            if (pipLeft < 8 || pipLeft > widthPx - 12) return null;
+                                                pxPerHour -
+                                              (renderLeftPx - leftPx);
+                                            if (pipLeft < 8 || pipLeft > renderWidthPx - 12) return null;
                                             const isPipDone = completedSet.has(dIso);
                                             const isPipRest = restSet.has(dIso);
                                             const isTodayPip = dIso === toLocalISODate(nowDate);
