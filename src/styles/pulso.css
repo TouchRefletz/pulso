@@ -5611,3 +5611,30 @@ textarea {
   color: var(--text-primary);
   border-color: var(--hairline-strong);
 }
+
+/* Micro-tick representation for short events in zoomed-out timeline */
+.pure-task-bar.is-micro-tick {
+  border-radius: 999px;
+  padding: 0;
+  min-width: 8px;
+  box-shadow: 0 0 12px rgba(10, 132, 255, 0.25);
+}
+
+.pure-task-bar.is-micro-tick::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  pointer-events: none;
+}
+
+.pure-task-bar.is-micro-tick .bar-deadline-cap,
+.pure-task-bar.is-micro-tick .bar-sticky-inner,
+.pure-task-bar.is-micro-tick .bar-edge-handle {
+  display: none;
+}

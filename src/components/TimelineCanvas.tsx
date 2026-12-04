@@ -244,7 +244,8 @@ function packTopLevelRows(
   const entries: TopLevelRowEntry[] = items.map((node) => {
     const effectiveEnd = getEffectiveEndAt(node, horizonEndIso);
     const leftPx = (diffMinutes(originIso, node.startAt) / 60) * pxPerHour;
-    const widthPx = Math.max(32, (diffMinutes(node.startAt, effectiveEnd) / 60) * pxPerHour);
+    const rawWidthPx = (diffMinutes(node.startAt, effectiveEnd) / 60) * pxPerHour;
+    const widthPx = rawWidthPx < 22 ? Math.max(8, Math.round(rawWidthPx)) : Math.max(22, rawWidthPx);
     return { node, leftPx, widthPx };
   });
 
@@ -1899,10 +1900,11 @@ export function TimelineCanvas({
                                   : getEffectiveEndAt(node, horizonEndIso);
 
                                 const leftPx = (diffMinutes(originIso, startAt) / 60) * pxPerHour;
-                                const widthPx = Math.max(
-                                  32,
-                                  (diffMinutes(startAt, endAt) / 60) * pxPerHour
-                                );
+                                const rawWidthPx = (diffMinutes(startAt, endAt) / 60) * pxPerHour;
+                                const isMicroTick = !node.isMilestone && rawWidthPx < 22;
+                                const widthPx = isMicroTick
+                                  ? Math.max(8, Math.round(rawWidthPx))
+                                  : Math.max(22, rawWidthPx);
 
                                 const progress = getTaskProgress(node, nowAt);
                                 const nowRatio = getTaskNowRatio(node, nowAt, endAt);
@@ -2037,6 +2039,8 @@ export function TimelineCanvas({
                                       tabIndex={0}
                                       aria-label={node.title}
                                       className={`pure-task-bar kind-${node.kind} ${
+                                        isMicroTick ? 'is-micro-tick' : ''
+                                      } ${
                                         activeEdit ? 'is-manipulating' : ''
                                       } ${isHolding ? 'is-holding' : ''} ${
                                         overdue ? 'is-overdue' : ''
@@ -2239,8 +2243,9 @@ export function TimelineCanvas({
                                       {isHolding && <div className="hold-progress-bar" />}
 
                                       <div className="bar-sticky-inner">
-                                        <span
-                                          className="bar-reorder-grip"
+                                        {!isMicroTick && (
+                                          <span
+                                            className="bar-reorder-grip"
                                           draggable
                                           onDragStart={(e) => {
                                             e.stopPropagation();
@@ -2256,6 +2261,7 @@ export function TimelineCanvas({
                                         >
                                           <GripVertical size={11} />
                                         </span>
+                                        )}
 
                                         {node.mode === 'checklist' && showInternalTitle && (
                                           <button
