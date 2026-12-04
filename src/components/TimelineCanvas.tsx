@@ -60,6 +60,7 @@ import {
   sortTasksList,
 } from '../utils/models';
 import {
+  getNextScheduledDate,
   getScheduledDatesInRange,
   isContinuousChildDoneOnDate,
   toggleCycleCheckin,
@@ -1922,22 +1923,28 @@ export function TimelineCanvas({
                                   0,
                                   Math.min(100, Number((nowRatio * 100).toFixed(2)))
                                 );
-                                const endOfTodayIso = toLocalDateTime(
-                                  new Date(startOfLocalDay(nowDate).getTime() + 86400000)
-                                );
-                                const endOfTodayRatio = Math.max(
+                                const nextScheduledDate =
+                                  node.kind === 'continuous' && cycleUrgency?.state === 'done_today'
+                                    ? getNextScheduledDate(node, nowAt)
+                                    : null;
+                                const cycleDoneEndIso = nextScheduledDate
+                                  ? `${nextScheduledDate}T00:00`
+                                  : toLocalDateTime(
+                                      new Date(startOfLocalDay(nowDate).getTime() + 86400000)
+                                    );
+                                const cycleDoneRatio = Math.max(
                                   0,
                                   Math.min(
                                     1,
-                                    diffMinutes(startAt, endOfTodayIso) /
+                                    diffMinutes(startAt, cycleDoneEndIso) /
                                       Math.max(15, diffMinutes(startAt, endAt))
                                   )
                                 );
-                                const exactEndOfTodayPct = Number((endOfTodayRatio * 100).toFixed(2));
+                                const exactCycleDonePct = Number((cycleDoneRatio * 100).toFixed(2));
                                 const visualFillPct =
                                   node.kind === 'continuous' && cycleUrgency
                                     ? cycleUrgency.state === 'done_today'
-                                      ? exactEndOfTodayPct
+                                      ? exactCycleDonePct
                                       : Math.min(
                                           exactNowPct,
                                           Number((((progress / 100) * nowRatio) * 100).toFixed(2))
