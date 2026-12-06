@@ -61,7 +61,7 @@ import {
   sortTasksList,
 } from '../utils/models';
 import {
-  getNextScheduledDate,
+  getContinuousTimelineProgressSegments,
   getScheduledDatesInRange,
   isContinuousChildDoneOnDate,
   toggleCycleCheckin,
@@ -1959,37 +1959,54 @@ export function TimelineCanvas({
                                       nowRatio
                                     );
                                 const cycleUrgency = continuousEval?.cycleUrgency ?? null;
-                                const exactNowPct = Math.max(
-                                  0,
-                                  Math.min(100, Number((nowRatio * 100).toFixed(2)))
-                                );
-                                const nextScheduledDate =
-                                  node.kind === 'continuous' && cycleUrgency?.state === 'done_today'
-                                    ? getNextScheduledDate(node, nowAt)
-                                    : null;
-                                const cycleDoneEndIso = nextScheduledDate
-                                  ? `${nextScheduledDate}T00:00`
-                                  : toLocalDateTime(
-                                      new Date(startOfLocalDay(nowDate).getTime() + 86400000)
-                                    );
-                                const cycleDoneRatio = Math.max(
-                                  0,
-                                  Math.min(
-                                    1,
-                                    diffMinutes(startAt, cycleDoneEndIso) /
-                                      Math.max(15, diffMinutes(startAt, endAt))
-                                  )
-                                );
-                                const exactCycleDonePct = Number((cycleDoneRatio * 100).toFixed(2));
-                                const visualFillPct =
-                                  node.kind === 'continuous' && cycleUrgency
-                                    ? cycleUrgency.state === 'done_today'
-                                      ? exactCycleDonePct
-                                      : Math.min(
-                                          exactNowPct,
-                                          Number((((progress / 100) * nowRatio) * 100).toFixed(2))
-                                        )
-                                    : progress;
+                                const numericPaceInfo =
+                                  node.mode === 'numeric' ? getAdaptiveNumericPace(node, nowAt) : null;
+                                const progressFillBars: Array<{
+                                  key: string;
+                                  leftPx: number;
+                                  widthPx: number;
+                                  showSeam: boolean;
+                                }> = [];
+                                if (node.kind === 'continuous') {
+                                  const segments = getContinuousTimelineProgressSegments(
+                                    node,
+                                    nowAt,
+                                    startAt,
+                                    endAt,
+                                    numericPaceInfo?.perDay
+                                  );
+                                  for (let i = 0; i < segments.length; i++) {
+                                    const seg = segments[i];
+                                    const segAbsLeft =
+                                      (diffMinutes(originIso, seg.startIso) / 60) * pxPerHour;
+                                    const segAbsRight =
+                                      (diffMinutes(originIso, seg.endIso) / 60) * pxPerHour;
+                                    const clampedLeft = Math.max(renderLeftPx, segAbsLeft);
+                                    const clampedRight = Math.min(renderRightPx, segAbsRight);
+                                    if (clampedRight > clampedLeft) {
+                                      progressFillBars.push({
+                                        key: `${seg.kind}-${i}`,
+                                        leftPx: clampedLeft - renderLeftPx,
+                                        widthPx: clampedRight - clampedLeft,
+                                        showSeam:
+                                          segAbsRight <= renderRightPx &&
+                                          segAbsRight < leftPx + widthPx - 1,
+                                      });
+                                    }
+                                  }
+                                } else if (progress > 0) {
+                                  const absRight = leftPx + (Math.min(100, progress) / 100) * widthPx;
+                                  const clampedLeft = renderLeftPx;
+                                  const clampedRight = Math.min(renderRightPx, absRight);
+                                  if (clampedRight > clampedLeft) {
+                                    progressFillBars.push({
+                                      key: 'deadline',
+                                      leftPx: clampedLeft - renderLeftPx,
+                                      widthPx: clampedRight - clampedLeft,
+                                      showSeam: progress < 100 && absRight <= renderRightPx,
+                                    });
+                                  }
+                                }
                                 const patternCss = getPatternBackgroundCss(node.pattern);
                                 const theme = COLOR_THEMES[node.color];
                                 const isExpanded = Boolean(node.expanded && node.mode === 'checklist');
@@ -2052,8 +2069,6 @@ export function TimelineCanvas({
 
                                 const showInternalTitle = widthPx >= 130;
                                 const showExtraMeta = widthPx >= 185;
-                                const numericPaceInfo =
-                                  node.mode === 'numeric' ? getAdaptiveNumericPace(node, nowAt) : null;
                                 const numericSmart =
                                   node.mode === 'numeric'
                                     ? getSmartNumericSteps(
@@ -2212,25 +2227,29 @@ export function TimelineCanvas({
                                       }}
                                     >
                                       {/* Progress Fill */}
-                                      <div
-                                        className={`bar-pattern-fill ${
-                                          node.pattern === 'solid' ? 'is-solid' : ''
-                                        } ${visualFillPct > 0 ? 'has-progress' : ''}`}
-                                        style={{ width: `${visualFillPct}%` }}
-                                      >
-                                        {node.pattern !== 'solid' && (
-                                          <div
-                                            className="bar-pattern-texture"
-                                            style={{
-                                              backgroundImage: patternCss.backgroundImage,
-                                              backgroundSize: patternCss.backgroundSize,
-                                            }}
-                                          />
-                                        )}
-                                        {visualFillPct > 0 && visualFillPct < 100 && (
-                                          <div className="bar-progress-seam" />
-                                        )}
-                                      </div>
+                                      {progressFillBars.map((fill) => (
+                                        <div
+                                          key={fill.key}
+                                          className={`bar-pattern-fill ${
+                                            node.pattern === 'solid' ? 'is-solid' : ''
+                                          } has-progress`}
+                                          style={{
+                                            left: `${fill.leftPx}px`,
+                                            width: `${fill.widthPx}px`,
+                                          }}
+                                        >
+                                          {node.pattern !== 'solid' && (
+                                            <div
+                                              className="bar-pattern-texture"
+                                              style={{
+                                                backgroundImage: patternCss.backgroundImage,
+                                                backgroundSize: patternCss.backgroundSize,
+                                              }}
+                                            />
+                                          )}
+                                          {fill.showSeam && <div className="bar-progress-seam" />}
+                                        </div>
+                                      ))}
 
                                       {/* Distinct Kind End-Marker: Deadline Cap vs Continuous Open Fade */}
                                       {node.kind === 'deadline' ? (
