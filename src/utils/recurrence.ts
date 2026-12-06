@@ -1,5 +1,5 @@
 import type { RecurrenceRule, TaskNode } from '../types';
-import { addDays, parseLocalDateTime, parseLocalISODate, toLocalISODate } from './time';
+import { addDays, addMinutes, diffMinutes, parseLocalDateTime, parseLocalISODate, toLocalISODate } from './time';
 
 const WEEKDAY_LABELS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
@@ -317,7 +317,7 @@ export function formatShortWeekday(dateIso: string): string {
 export function getNextScheduledDate(node: TaskNode, afterDateIso: string): string | null {
   const baseDay = afterDateIso.slice(0, 10);
   let cursor = addDays(`${baseDay}T00:00`, 1).slice(0, 10);
-  for (let i = 0; i < 35; i++) {
+  for (let i = 0; i < 65; i++) {
     if (isDateScheduledForRecurrence(cursor, node.startAt, node.recurrence)) {
       return cursor;
     }
@@ -458,4 +458,102 @@ export function getCycleHourOffset(node: TaskNode, dateIso: string): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${dateIso.slice(0, 10)}T${hh}:${mm}`;
+}
+
+export interface ContinuousProgressSegment {
+  startIso: string;
+  endIso: string;
+  kind: 'completed' | 'today';
+}
+
+export function getContinuousTimelineProgressSegments(
+  node: TaskNode,
+  nowAt: string,
+  startAt: string,
+  endAt: string,
+  dailyNumericTarget?: number
+): ContinuousProgressSegment[] {
+  const todayIso = nowAt.slice(0, 10);
+  const todayStartIso = `${todayIso}T00:00`;
+  const todayEndIso = addDays(todayStartIso, 1);
+
+  const completedDates = Array.from(
+    new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)))
+  ).sort();
+
+  const isDoneToday = completedDates.includes(todayIso);
+  const pastOrTodayCompleted = completedDates.filter((d) => d <= todayIso);
+  const lastDoneDate =
+    pastOrTodayCompleted.length > 0
+      ? pastOrTodayCompleted[pastOrTodayCompleted.length - 1]
+      : null;
+
+  const segments: ContinuousProgressSegment[] = [];
+
+  // 1. Cobertura concluída: do início até a próxima ocorrência programada após a última vez concluída
+  if (lastDoneDate) {
+    const nextDueDate = getNextScheduledDate(node, lastDoneDate);
+    const completedEndIso = nextDueDate
+      ? `${nextDueDate}T00:00`
+      : addDays(`${lastDoneDate}T00:00`, 1);
+    const clampedEnd = diffMinutes(completedEndIso, endAt) > 0 ? completedEndIso : endAt;
+    if (diffMinutes(startAt, clampedEnd) > 0) {
+      segments.push({
+        startIso: startAt,
+        endIso: clampedEnd,
+        kind: 'completed',
+      });
+    }
+  }
+
+  // 2. Progresso em andamento hoje: restrito apenas ao dia atual enquanto o ciclo de hoje não foi finalizado
+  if (!isDoneToday) {
+    let todayProgressRatio = 0;
+
+    if (node.mode === 'checklist' && node.children.length > 0) {
+      const doneTodayCount = node.children.filter((c) =>
+        isContinuousChildDoneOnDate(c, nowAt)
+      ).length;
+      todayProgressRatio = doneTodayCount / node.children.length;
+    } else if (node.mode === 'numeric') {
+      const todayLogged = (node.numericLogs ?? [])
+        .filter((log) => log.date.slice(0, 10) === todayIso)
+        .reduce((sum, log) => sum + Math.max(0, log.delta), 0);
+      const target =
+        dailyNumericTarget && dailyNumericTarget > 0
+          ? dailyNumericTarget
+          : node.targetValue ?? 0;
+      if (todayLogged > 0 && target > 0) {
+        todayProgressRatio = Math.min(1, todayLogged / target);
+      }
+    }
+
+    if (todayProgressRatio > 0) {
+      const dayStart = diffMinutes(todayStartIso, startAt) > 0 ? startAt : todayStartIso;
+      const dayEnd = diffMinutes(endAt, todayEndIso) > 0 ? endAt : todayEndIso;
+      const daySpanMins = diffMinutes(dayStart, dayEnd);
+      if (daySpanMins > 0) {
+        const fillMins = Math.max(1, Math.round(daySpanMins * todayProgressRatio));
+        const dayFillEnd = addMinutes(dayStart, fillMins);
+        const clampedDayFillEnd = diffMinutes(dayFillEnd, dayEnd) > 0 ? dayFillEnd : dayEnd;
+
+        if (diffMinutes(dayStart, clampedDayFillEnd) > 0) {
+          const prev = segments[segments.length - 1];
+          if (prev && diffMinutes(dayStart, prev.endIso) >= 0) {
+            if (diffMinutes(prev.endIso, clampedDayFillEnd) > 0) {
+              prev.endIso = clampedDayFillEnd;
+            }
+          } else {
+            segments.push({
+              startIso: dayStart,
+              endIso: clampedDayFillEnd,
+              kind: 'today',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return segments;
 }
