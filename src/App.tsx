@@ -32,7 +32,6 @@ import {
   formatMonthYear,
   nowLocalDateTime,
   parseLocalDateTime,
-  startOfLocalDay,
   toLocalDateTime,
   toLocalISODate,
 } from './utils/time';
@@ -74,7 +73,7 @@ import {
   stampLocalUpdatedAt,
 } from './utils/githubSync';
 import { TopBar, ZOOM_MAX, ZOOM_MIN } from './components/TopBar';
-import { TimelineCanvas } from './components/TimelineCanvas';
+import { TimelineCanvas, type TimelineCameraHandle } from './components/TimelineCanvas';
 import { AnchoredPopover } from './components/AnchoredPopover';
 import { ContextMenu } from './components/ContextMenu';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
@@ -99,9 +98,6 @@ const LISTS_KEY = 'pulso_lists_v1';
 const HIDE_COMPLETED_KEY = 'pulso_hide_completed_v1';
 const DAILY_GOAL_KEY = 'pulso_daily_goal_v1';
 const DAILY_FOCUS_KEY = 'pulso_daily_focus_v1';
-const INITIAL_PAST_DAYS = 30;
-const INITIAL_FUTURE_DAYS = 90;
-const HORIZON_CHUNK_DAYS = 60;
 
 const MODE_DURATIONS_SEC: Record<PulseTimerMode, number> = {
   pomodoro: 25 * 60,
@@ -216,13 +212,6 @@ export default function App() {
 
   const [activeView, setActiveView] = useState<AppView>('timeline');
   const [pxPerHour, setPxPerHour] = useState<number>(5.5);
-  const [pastDays, setPastDays] = useState<number>(INITIAL_PAST_DAYS);
-  const [futureDays, setFutureDays] = useState<number>(INITIAL_FUTURE_DAYS);
-  const pastDaysRef = useRef(pastDays);
-  pastDaysRef.current = pastDays;
-  const futureDaysRef = useRef(futureDays);
-  futureDaysRef.current = futureDays;
-  const pendingPrependShiftHoursRef = useRef<number>(0);
   const [nowAt, setNowAt] = useState<string>(() => nowLocalDateTime());
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
@@ -301,12 +290,8 @@ export default function App() {
     focusedTaskIdBefore?: string | null;
   } | null>(null);
 
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const initialCenteredRef = useRef<boolean>(false);
-  const savedRootViewRef = useRef<{ zoom: number; centerHours: number } | null>(null);
-  const pendingRestoreCenterHoursRef = useRef<number | null>(null);
-  const pendingZoomAnchorRef = useRef<{ anchorHours: number; anchorRatio: number } | null>(null);
-  const predictedZoomScrollRef = useRef<{ pxPerHour: number; scrollLeft: number } | null>(null);
+  const timelineCameraRef = useRef<TimelineCameraHandle | null>(null);
+  const savedRootViewRef = useRef<{ pxPerHour: number; viewStartMs: number } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
 
@@ -819,117 +804,17 @@ export default function App() {
     return findNodeById(tasks, pulseSession.nodeId);
   }, [tasks, pulseSession]);
 
-  const handleExtendHorizon = useCallback((dir: 'past' | 'future') => {
-    if (dir === 'past') {
-      const curr = pastDaysRef.current;
-      if (curr >= 3650) return;
-      const next = Math.min(3650, curr + HORIZON_CHUNK_DAYS);
-      const delta = next - curr;
-      if (delta <= 0) return;
-      pendingPrependShiftHoursRef.current += delta * 24;
-      pastDaysRef.current = next;
-      setPastDays(next);
-    } else {
-      const curr = futureDaysRef.current;
-      if (curr >= 3650) return;
-      const next = Math.min(3650, curr + HORIZON_CHUNK_DAYS);
-      futureDaysRef.current = next;
-      setFutureDays(next);
-    }
-  }, []);
-
-  const ensureHorizonCoversDate = useCallback(
-    (targetIso: string): number => {
-      const todayOrigin = startOfLocalDay(parseLocalDateTime(nowAt));
-      const targetDt = parseLocalDateTime(targetIso);
-      const dayDelta = Math.round((targetDt.getTime() - todayOrigin.getTime()) / 86400000);
-      let activePast = pastDaysRef.current;
-      if (dayDelta < -activePast + 7) {
-        const neededPast = Math.min(3650, Math.abs(dayDelta) + 21);
-        if (neededPast > activePast) {
-          pendingPrependShiftHoursRef.current += (neededPast - activePast) * 24;
-          pastDaysRef.current = neededPast;
-          setPastDays(neededPast);
-          activePast = neededPast;
-        }
-      } else if (dayDelta > futureDaysRef.current - 7) {
-        const neededFuture = Math.min(3650, dayDelta + 30);
-        if (neededFuture > futureDaysRef.current) {
-          futureDaysRef.current = neededFuture;
-          setFutureDays(neededFuture);
-        }
-      }
-      return activePast;
+  const scrollToNow = useCallback(
+    (smooth: boolean = true) => {
+      const leadRatio = window.innerWidth < 520 ? 0.28 : 0.34;
+      timelineCameraRef.current?.jumpToTime(
+        parseLocalDateTime(nowAt).getTime(),
+        leadRatio,
+        smooth
+      );
     },
     [nowAt]
   );
-
-  const getNowHoursFromOrigin = useCallback(() => {
-    if (focusedTask) return diffMinutes(focusedTask.startAt, nowAt) / 60;
-    const origin = startOfLocalDay(parseLocalDateTime(nowAt));
-    origin.setDate(origin.getDate() - pastDaysRef.current);
-    return diffMinutes(toLocalDateTime(origin), nowAt) / 60;
-  }, [focusedTask, nowAt]);
-
-  const scrollToNow = useCallback(
-    (smooth: boolean = true, targetPxPerHour: number = pxPerHour) => {
-      const el = scrollContainerRef.current;
-      if (!el) return;
-      const nowX = getNowHoursFromOrigin() * targetPxPerHour;
-      const leadRatio = el.clientWidth < 520 ? 0.28 : 0.34;
-      const left = Math.max(0, nowX - el.clientWidth * leadRatio);
-      if (smooth) {
-        el.scrollTo({ left, behavior: 'smooth' });
-      } else {
-        el.scrollLeft = left;
-      }
-    },
-    [getNowHoursFromOrigin, pxPerHour]
-  );
-
-  useLayoutEffect(() => {
-    if (initialCenteredRef.current) return;
-    const el = scrollContainerRef.current;
-    if (!el || el.clientWidth === 0) return;
-    scrollToNow(false, pxPerHour);
-    initialCenteredRef.current = true;
-    requestAnimationFrame(() => {
-      const targetEl = scrollContainerRef.current;
-      if (targetEl && targetEl.clientWidth > 0) {
-        scrollToNow(false, pxPerHour);
-      }
-    });
-  }, [pxPerHour, scrollToNow]);
-
-  useLayoutEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-
-    if (focusedTaskId === null && pendingRestoreCenterHoursRef.current !== null) {
-      const centerHours = pendingRestoreCenterHoursRef.current;
-      pendingRestoreCenterHoursRef.current = null;
-      pendingZoomAnchorRef.current = null;
-      predictedZoomScrollRef.current = null;
-      el.scrollLeft = Math.max(0, centerHours * pxPerHour - el.clientWidth * 0.5);
-      return;
-    }
-
-    const pending = pendingZoomAnchorRef.current;
-    if (!pending) return;
-    pendingZoomAnchorRef.current = null;
-    el.scrollLeft = Math.max(
-      0,
-      pending.anchorHours * pxPerHour - el.clientWidth * pending.anchorRatio
-    );
-  }, [focusedTaskId, pxPerHour]);
-
-  useLayoutEffect(() => {
-    const shiftHours = pendingPrependShiftHoursRef.current;
-    if (shiftHours > 0 && scrollContainerRef.current) {
-      pendingPrependShiftHoursRef.current = 0;
-      scrollContainerRef.current.scrollLeft += shiftHours * pxPerHour;
-    }
-  }, [pastDays, pxPerHour]);
 
   const prevActiveViewRef = useRef<AppView>(activeView);
   useLayoutEffect(() => {
@@ -942,92 +827,63 @@ export default function App() {
   const handleChangeZoomAnchored = useCallback(
     (nextPxPerHour: number, explicitAnchorRatio?: number) => {
       const clampedZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, nextPxPerHour));
-      if (clampedZoom === pxPerHour) return;
-      const el = scrollContainerRef.current;
-      if (!el) {
-        setPxPerHour(clampedZoom);
-        return;
-      }
-
-      let anchorRatio = explicitAnchorRatio ?? 0.5;
-      let anchorHours: number;
-
-      if (explicitAnchorRatio === undefined && !focusedTask) {
-        const nowHours = getNowHoursFromOrigin();
-        const nowX = nowHours * pxPerHour;
-        const visibleLeft = el.scrollLeft;
-        const visibleRight = visibleLeft + el.clientWidth;
-        if (nowX >= visibleLeft && nowX <= visibleRight) {
-          anchorHours = nowHours;
-          anchorRatio = (nowX - visibleLeft) / Math.max(1, el.clientWidth);
-        } else {
-          anchorHours = (el.scrollLeft + el.clientWidth * 0.5) / pxPerHour;
-        }
+      if (timelineCameraRef.current) {
+        timelineCameraRef.current.zoomTo(clampedZoom, explicitAnchorRatio);
       } else {
-        anchorHours = (el.scrollLeft + el.clientWidth * anchorRatio) / pxPerHour;
+        setPxPerHour(clampedZoom);
       }
-
-      const targetScrollLeft = Math.max(
-        0,
-        anchorHours * clampedZoom - el.clientWidth * anchorRatio
-      );
-      predictedZoomScrollRef.current = { pxPerHour: clampedZoom, scrollLeft: targetScrollLeft };
-      pendingZoomAnchorRef.current = { anchorHours, anchorRatio };
-      setPxPerHour(clampedZoom);
     },
-    [pxPerHour, focusedTask, getNowHoursFromOrigin]
+    []
   );
 
   const handleFocusTask = useCallback(
     (nodeId: string) => {
       const target = findNodeById(tasks, nodeId);
       if (!target) return;
-      const el = scrollContainerRef.current;
-      if (!focusedTaskId) {
-        const centerHours = el
-          ? (el.scrollLeft + el.clientWidth * 0.5) / pxPerHour
-          : getNowHoursFromOrigin();
-        savedRootViewRef.current = { zoom: pxPerHour, centerHours };
+      const cam = timelineCameraRef.current?.getCamera();
+      if (!focusedTaskId && cam) {
+        savedRootViewRef.current = { pxPerHour: cam.pxPerHour, viewStartMs: cam.viewStartMs };
       }
-      pendingZoomAnchorRef.current = null;
-      predictedZoomScrollRef.current = null;
-      pendingRestoreCenterHoursRef.current = null;
       setActivePopover(null);
       setActiveView('timeline');
       setFocusedTaskId(nodeId);
 
-      const availWidth = Math.max(320, (el?.clientWidth ?? window.innerWidth) - 48);
+      const availWidth = Math.max(320, (cam?.viewportWidth ?? window.innerWidth) - 48);
       const totalHrs = Math.max(1, diffMinutes(target.startAt, target.endAt) / 60);
       const fitZoom = Math.max(
         ZOOM_MIN,
         Math.min(ZOOM_MAX, Number((availWidth / totalHrs).toFixed(2)))
       );
+      const targetStartMs = parseLocalDateTime(target.startAt).getTime();
       setPxPerHour(fitZoom);
       requestAnimationFrame(() => {
-        scrollContainerRef.current?.scrollTo({ left: 0, behavior: 'auto' });
+        timelineCameraRef.current?.setCamera(targetStartMs, fitZoom);
       });
     },
-    [tasks, focusedTaskId, pxPerHour, getNowHoursFromOrigin]
+    [tasks, focusedTaskId]
   );
 
   const handleNavigateBreadcrumb = useCallback(
     (targetId: string | null) => {
       if (targetId === null) {
         const saved = savedRootViewRef.current;
-        const restoredZoom = saved?.zoom || 5.5;
-        pendingZoomAnchorRef.current = null;
-        predictedZoomScrollRef.current = null;
-        pendingRestoreCenterHoursRef.current = saved ? saved.centerHours : getNowHoursFromOrigin();
         savedRootViewRef.current = null;
         setFocusedTaskId(null);
         setActivePopover(null);
-        setPxPerHour(restoredZoom);
+        if (saved) {
+          setPxPerHour(saved.pxPerHour);
+          requestAnimationFrame(() => {
+            timelineCameraRef.current?.setCamera(saved.viewStartMs, saved.pxPerHour);
+          });
+        } else {
+          requestAnimationFrame(() => scrollToNow(false));
+        }
         return;
       }
       if (targetId === focusedTaskId) return;
       handleFocusTask(targetId);
     },
-    [focusedTaskId, handleFocusTask, getNowHoursFromOrigin]
+    [focusedTaskId, handleFocusTask, scrollToNow]
   );
 
   const handleExitFocusOneLevel = useCallback(() => {
@@ -1600,17 +1456,12 @@ export default function App() {
       if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
       highlightTimerRef.current = window.setTimeout(() => setHighlightedNodeId(null), 2200);
 
-      const activePast = ensureHorizonCoversDate(target.startAt);
+      const targetStartMs = parseLocalDateTime(target.startAt).getTime();
       requestAnimationFrame(() => {
-        const el = scrollContainerRef.current;
-        if (!el) return;
-        const origin = startOfLocalDay(parseLocalDateTime(nowAt));
-        origin.setDate(origin.getDate() - activePast);
-        const startHrs = diffMinutes(toLocalDateTime(origin), target.startAt) / 60;
-        el.scrollTo({ left: Math.max(0, startHrs * pxPerHour - el.clientWidth * 0.25), behavior: 'smooth' });
+        timelineCameraRef.current?.jumpToTime(targetStartMs, 0.25, true);
       });
     },
-    [tasks, nowAt, pxPerHour, ensureHorizonCoversDate]
+    [tasks]
   );
 
   // Global keyboard shortcuts
@@ -1695,10 +1546,12 @@ export default function App() {
         handleCreateQuickTask('deadline');
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
-        handleChangeZoomAnchored(Math.min(ZOOM_MAX, Number((pxPerHour * 1.38).toFixed(2))));
+        const currZoom = timelineCameraRef.current?.getCamera().pxPerHour ?? pxPerHour;
+        handleChangeZoomAnchored(Math.min(ZOOM_MAX, Number((currZoom * 1.38).toFixed(2))));
       } else if (e.key === '-') {
         e.preventDefault();
-        handleChangeZoomAnchored(Math.max(ZOOM_MIN, Number((pxPerHour * 0.72).toFixed(2))));
+        const currZoom = timelineCameraRef.current?.getCamera().pxPerHour ?? pxPerHour;
+        handleChangeZoomAnchored(Math.max(ZOOM_MIN, Number((currZoom * 0.72).toFixed(2))));
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1866,9 +1719,7 @@ export default function App() {
           <TimelineCanvas
             nodes={displayedNodes}
             focusedTask={focusedTask}
-            pxPerHour={pxPerHour}
-            pastDays={pastDays}
-            futureDays={futureDays}
+            initialPxPerHour={pxPerHour}
             nowAt={nowAt}
             energyFilter={energyFilter}
             kindFilter={kindFilter}
@@ -1881,10 +1732,8 @@ export default function App() {
             pulsingNodeId={pulseSession?.nodeId ?? null}
             highlightedNodeId={highlightedNodeId}
             selectedIds={selectedIds}
-            scrollContainerRef={scrollContainerRef}
-            predictedZoomScrollRef={predictedZoomScrollRef}
-            onExtendHorizon={handleExtendHorizon}
-            onChangeZoomAnchored={handleChangeZoomAnchored}
+            cameraRef={timelineCameraRef}
+            onZoomSettled={setPxPerHour}
             onVisiblePeriodChange={setVisiblePeriodLabel}
             onFocusTask={handleFocusTask}
             onExitFocus={handleExitFocusOneLevel}
@@ -1940,16 +1789,11 @@ export default function App() {
             nowAt={nowAt}
             onOpenNode={(nodeId, rect) => setActivePopover({ nodeId, rect })}
             onJumpToDayInHours={(dateIso) => {
-              const activePast = ensureHorizonCoversDate(`${dateIso}T08:00`);
               setActiveView('timeline');
               setPxPerHour(34);
+              const targetMs = parseLocalDateTime(`${dateIso}T08:00`).getTime();
               requestAnimationFrame(() => {
-                const el = scrollContainerRef.current;
-                if (!el) return;
-                const origin = startOfLocalDay(parseLocalDateTime(nowAt));
-                origin.setDate(origin.getDate() - activePast);
-                const hrs = diffMinutes(toLocalDateTime(origin), `${dateIso}T08:00`) / 60;
-                el.scrollTo({ left: Math.max(0, hrs * 34 - 40), behavior: 'smooth' });
+                timelineCameraRef.current?.setCamera(targetMs - (40 / 34) * 3600000, 34);
               });
             }}
           />

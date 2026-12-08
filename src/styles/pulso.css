@@ -884,10 +884,11 @@ textarea {
 /* Timeline Canvas */
 .timeline-scroll-area {
   flex: 1;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   position: relative;
   user-select: none;
-  touch-action: pan-x pan-y;
+  touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
@@ -914,10 +915,12 @@ textarea {
 
 .timeline-surface {
   position: relative;
+  width: 100%;
   min-height: 100%;
   display: flex;
   flex-direction: column;
-  touch-action: pan-x pan-y;
+  overflow-x: clip;
+  touch-action: pan-y;
 }
 
 .timeline-surface.focus-enter {
@@ -953,9 +956,7 @@ textarea {
   background: rgba(128, 128, 128, 0.05);
   border-bottom: 1px solid var(--hairline);
   font-size: 12px;
-  position: sticky;
-  left: 0;
-  max-width: 100vw;
+  max-width: 100%;
 }
 
 .focus-back-btn {
@@ -1105,8 +1106,7 @@ textarea {
 
 .grid-backdrop {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  inset: 0;
   pointer-events: none;
   z-index: 1;
 }
@@ -1225,8 +1225,6 @@ textarea {
 }
 
 .section-zone-header {
-  position: sticky;
-  left: 14px;
   align-self: flex-start;
   margin-left: 14px;
   border: 1px solid var(--hairline);
@@ -1452,8 +1450,7 @@ textarea {
 }
 
 .bar-sticky-inner {
-  position: sticky;
-  left: 10px;
+  position: relative;
   z-index: 3;
   display: inline-flex;
   align-items: center;
@@ -1963,6 +1960,8 @@ textarea {
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--text-primary);
+  white-space: nowrap;
+  max-width: calc(100vw - 24px);
 }
 
 .drag-alt-hint {
@@ -5836,8 +5835,7 @@ textarea {
 }
 
 .future-leadin-sticky {
-  position: sticky;
-  left: 12px;
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -6002,4 +6000,51 @@ textarea {
   color: var(--text-muted);
   margin-left: auto;
   white-space: nowrap;
+}
+
+/* Horizontal Mini-Scrubber (Viewport-Locked Pan) */
+.timeline-scrubber {
+  position: sticky;
+  bottom: 0;
+  z-index: 18;
+  height: 16px;
+  padding: 4px 12px;
+  background: var(--bg-chrome);
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+}
+
+.timeline-scrubber-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.12);
+  cursor: pointer;
+}
+
+.timeline-scrubber-now {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--apple-red);
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.timeline-scrubber-thumb {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.42);
+  transition: background-color 0.14s ease;
+}
+
+.timeline-scrubber-track:hover .timeline-scrubber-thumb {
+  background: rgba(148, 163, 184, 0.65);
 }

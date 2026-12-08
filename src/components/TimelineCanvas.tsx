@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -73,12 +73,17 @@ import {
 import { detectHourConflicts } from '../utils/tree';
 import { ZOOM_MAX, ZOOM_MIN } from './TopBar';
 
+export interface TimelineCameraHandle {
+  jumpToTime: (targetMs: number, leadRatio?: number, smooth?: boolean) => void;
+  zoomTo: (nextPxPerHour: number, anchorRatio?: number) => void;
+  setCamera: (viewStartMs: number, pxPerHour: number) => void;
+  getCamera: () => { viewStartMs: number; pxPerHour: number; viewportWidth: number };
+}
+
 interface TimelineCanvasProps {
   nodes: TaskNode[];
   focusedTask: TaskNode | null;
-  pxPerHour: number;
-  pastDays: number;
-  futureDays: number;
+  initialPxPerHour: number;
   nowAt: string;
   energyFilter: EnergyLevel | 'all';
   kindFilter: TaskKind | 'all';
@@ -91,10 +96,8 @@ interface TimelineCanvasProps {
   pulsingNodeId: string | null;
   highlightedNodeId: string | null;
   selectedIds: string[];
-  scrollContainerRef: React.RefObject<HTMLDivElement>;
-  predictedZoomScrollRef: React.MutableRefObject<{ pxPerHour: number; scrollLeft: number } | null>;
-  onExtendHorizon: (direction: 'past' | 'future') => void;
-  onChangeZoomAnchored: (nextPxPerHour: number, anchorRatio?: number) => void;
+  cameraRef: React.MutableRefObject<TimelineCameraHandle | null>;
+  onZoomSettled: (pxPerHour: number) => void;
   onVisiblePeriodChange: (label: string) => void;
   onFocusTask: (nodeId: string) => void;
   onExitFocus: () => void;
@@ -122,6 +125,7 @@ interface TimelineCanvasProps {
 
 const HOLD_VISUAL_DELAY_MS = 110;
 const HOLD_TRIGGER_MS = 450;
+const HATCH_PATTERN_PERIOD_PX = 12 * Math.SQRT2; // 16.9705627px for 12px -45deg stripes
 
 type InteractionState =
   | {
@@ -130,7 +134,7 @@ type InteractionState =
       parentId: string | null;
       startClientX: number;
       startClientY: number;
-      startScrollLeft: number;
+      startViewStartMs: number;
       lastClientX: number;
       origStartAt: string;
       origEndAt: string;
@@ -146,7 +150,7 @@ type InteractionState =
       currentMinutes: number;
       startClientX: number;
       startClientY: number;
-      startScrollLeft: number;
+      startViewStartMs: number;
       lastClientX: number;
       moved: boolean;
       laneEl?: HTMLElement;
@@ -167,9 +171,9 @@ interface PackedNodeRowItem {
 
 function packChildrenIntoRowArrays(
   children: TaskNode[],
-  originIso: string,
+  viewStartMs: number,
   pxPerHour: number,
-  parentLeftPx: number,
+  parentAbsLeftPx: number,
   interaction: InteractionState | null,
   parentDeltaMins: number
 ): PackedNodeRowItem[][] {
@@ -192,7 +196,8 @@ function packChildrenIntoRowArrays(
       ? addMinutes(child.endAt, parentDeltaMins)
       : child.endAt;
 
-    const left = (diffMinutes(originIso, startAt) / 60) * pxPerHour - parentLeftPx;
+    const startMs = parseLocalDateTime(startAt).getTime();
+    const left = ((startMs - viewStartMs) / 3600000) * pxPerHour - parentAbsLeftPx;
     const rawChildWidth = (diffMinutes(startAt, endAt) / 60) * pxPerHour;
     const width = rawChildWidth < 22 ? Math.max(8, Math.round(rawChildWidth)) : rawChildWidth;
 
@@ -250,16 +255,16 @@ function getEffectiveEndAt(node: TaskNode, horizonEndIso: string): string {
 
 function packTopLevelRows(
   items: TaskNode[],
-  originIso: string,
-  pxPerHour: number,
+  anchorIso: string,
+  packPxPerHour: number,
   horizonEndIso: string,
   nowAt?: string,
-  nowLeftPx?: number
+  packNowLeftPx?: number
 ): TopLevelRowEntry[][] {
   const entries: TopLevelRowEntry[] = items.map((node) => {
     const effectiveEnd = getEffectiveEndAt(node, horizonEndIso);
-    const leftPx = (diffMinutes(originIso, node.startAt) / 60) * pxPerHour;
-    const rawWidthPx = (diffMinutes(node.startAt, effectiveEnd) / 60) * pxPerHour;
+    const leftPx = (diffMinutes(anchorIso, node.startAt) / 60) * packPxPerHour;
+    const rawWidthPx = (diffMinutes(node.startAt, effectiveEnd) / 60) * packPxPerHour;
     const widthPx = rawWidthPx < 22 ? Math.max(8, Math.round(rawWidthPx)) : Math.max(22, rawWidthPx);
     return { node, leftPx, widthPx };
   });
@@ -274,17 +279,17 @@ function packTopLevelRows(
     );
     const hasLeadIn = Boolean(
       nowAt &&
-        nowLeftPx !== undefined &&
+        packNowLeftPx !== undefined &&
         entry.node.kind === 'deadline' &&
         !entry.node.isMilestone &&
         getTaskProgress(entry.node, nowAt) < 100 &&
         !isTaskOverdue(entry.node, nowAt) &&
         diffMinutes(nowAt, entry.node.startAt) > 0 &&
-        nowLeftPx < entry.leftPx - 4
+        packNowLeftPx < entry.leftPx - 4
     );
-    const leadInSpan = hasLeadIn && nowLeftPx !== undefined ? entry.leftPx - nowLeftPx : 0;
+    const leadInSpan = hasLeadIn && packNowLeftPx !== undefined ? entry.leftPx - packNowLeftPx : 0;
     const effectiveLeft =
-      hasLeadIn && nowLeftPx !== undefined ? Math.min(entry.leftPx, nowLeftPx) : entry.leftPx;
+      hasLeadIn && packNowLeftPx !== undefined ? Math.min(entry.leftPx, packNowLeftPx) : entry.leftPx;
     const visualRight = entry.node.isMilestone
       ? entry.leftPx + Math.min(210, Math.max(115, entry.node.title.length * 7.2 + 38))
       : entry.widthPx < 130 && !(hasLeadIn && leadInSpan >= 92)
@@ -310,7 +315,6 @@ function packTopLevelRows(
 
     let placed = false;
 
-    // If explicitly paired with a laneGroupId, try that matching row first
     if (entry.node.laneGroupId) {
       for (let r = 0; r < rows.length; r++) {
         if (rowLaneGroups[r] === entry.node.laneGroupId && canFitInRow(r)) {
@@ -324,7 +328,6 @@ function packTopLevelRows(
 
     if (!placed) {
       for (let r = 0; r < rows.length; r++) {
-        // Don't drop unrelated tasks into an explicitly paired row if another row is free, unless needed
         if (canFitInRow(r)) {
           rows[r].push(entry);
           rowIntervals[r]!.push({ left: effectiveLeft, right: visualRight });
@@ -350,12 +353,10 @@ function packTopLevelRows(
   return rows;
 }
 
-export function TimelineCanvas({
+export const TimelineCanvas = memo(function TimelineCanvas({
   nodes,
   focusedTask,
-  pxPerHour,
-  pastDays,
-  futureDays,
+  initialPxPerHour,
   nowAt,
   energyFilter,
   kindFilter,
@@ -368,10 +369,8 @@ export function TimelineCanvas({
   pulsingNodeId,
   highlightedNodeId,
   selectedIds,
-  scrollContainerRef,
-  predictedZoomScrollRef,
-  onExtendHorizon,
-  onChangeZoomAnchored,
+  cameraRef,
+  onZoomSettled,
   onVisiblePeriodChange,
   onFocusTask,
   onExitFocus,
@@ -391,6 +390,29 @@ export function TimelineCanvas({
   onCreateQuickTask,
   onLoadSeedTasks,
 }: TimelineCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const lanesBodyRef = useRef<HTMLDivElement | null>(null);
+  const scrubberTrackRef = useRef<HTMLDivElement | null>(null);
+
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+
+  const [camera, setCamera] = useState<{ viewStartMs: number; pxPerHour: number }>(() => {
+    const nowMs = parseLocalDateTime(nowAt).getTime();
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const leadRatio = vw < 520 ? 0.28 : 0.34;
+    return {
+      viewStartMs: nowMs - ((vw * leadRatio) / initialPxPerHour) * 3600000,
+      pxPerHour: initialPxPerHour,
+    };
+  });
+
+  const cameraStateRef = useRef(camera);
+  cameraStateRef.current = camera;
+  const viewportWidthRef = useRef(viewportWidth);
+  viewportWidthRef.current = viewportWidth;
+
   const [interaction, setInteraction] = useState<InteractionState | null>(null);
   const [hoverGhost, setHoverGhost] = useState<HoverGhost | null>(null);
   const [holdingNodeId, setHoldingNodeId] = useState<string | null>(null);
@@ -398,31 +420,7 @@ export function TimelineCanvas({
   const [verticalDragId, setVerticalDragId] = useState<string | null>(null);
   const [verticalDropTargetId, setVerticalDropTargetId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [viewport, setViewport] = useState<{
-    scrollLeft: number;
-    width: number;
-    pxPerHour: number;
-  }>({
-    scrollLeft: 0,
-    width: 1280,
-    pxPerHour,
-  });
 
-  const lanesBodyRef = useRef<HTMLDivElement | null>(null);
-  const pxPerHourRef = useRef(pxPerHour);
-  pxPerHourRef.current = pxPerHour;
-  const pastDaysRef = useRef(pastDays);
-  pastDaysRef.current = pastDays;
-  const futureDaysRef = useRef(futureDays);
-  futureDaysRef.current = futureDays;
-  const onExtendHorizonRef = useRef(onExtendHorizon);
-  onExtendHorizonRef.current = onExtendHorizon;
-  const lastRequestedPastRef = useRef<number>(-1);
-  const lastRequestedFutureRef = useRef<number>(-1);
-  const lastZoomAtRef = useRef<number>(0);
-  const zoomingTimerRef = useRef<number | null>(null);
-  const onChangeZoomAnchoredRef = useRef(onChangeZoomAnchored);
-  onChangeZoomAnchoredRef.current = onChangeZoomAnchored;
   const interactionRef = useRef<InteractionState | null>(null);
   interactionRef.current = interaction;
   const spaceDownRef = useRef<boolean>(false);
@@ -430,26 +428,218 @@ export function TimelineCanvas({
     active: boolean;
     startX: number;
     startY: number;
-    startScrollLeft: number;
+    startViewStartMs: number;
     startScrollTop: number;
   } | null>(null);
+  const jumpAnimRafRef = useRef<number | null>(null);
+  const zoomSettledTimerRef = useRef<number | null>(null);
+  const zoomingClassTimerRef = useRef<number | null>(null);
+  const lastPeriodLabelRef = useRef<string>('');
+
   const pinchStateRef = useRef<{ startDist: number; startZoom: number } | null>(null);
   const pinchPendingRef = useRef<{ zoom: number; anchorRatio: number } | null>(null);
   const pinchRafRef = useRef<number | null>(null);
   const pinchLastEndAtRef = useRef<number>(0);
 
-  useEffect(() => {
-    const el = scrollContainerRef.current;
+  const holdVisualTimerRef = useRef<number | null>(null);
+  const holdTriggerTimerRef = useRef<number | null>(null);
+  const holdFiredRef = useRef<boolean>(false);
+  const touchTapRef = useRef<{ x: number; y: number; nodeId: string } | null>(null);
+
+  const onZoomSettledRef = useRef(onZoomSettled);
+  onZoomSettledRef.current = onZoomSettled;
+  const nowAtRef = useRef(nowAt);
+  nowAtRef.current = nowAt;
+  const focusedTaskRef = useRef(focusedTask);
+  focusedTaskRef.current = focusedTask;
+
+  const clearHoldTimers = useCallback(() => {
+    if (holdVisualTimerRef.current !== null) {
+      window.clearTimeout(holdVisualTimerRef.current);
+      holdVisualTimerRef.current = null;
+    }
+    if (holdTriggerTimerRef.current !== null) {
+      window.clearTimeout(holdTriggerTimerRef.current);
+      holdTriggerTimerRef.current = null;
+    }
+    setHoldingNodeId(null);
+  }, []);
+
+  useEffect(() => () => clearHoldTimers(), [clearHoldTimers]);
+
+  const cancelJumpAnimation = useCallback(() => {
+    if (jumpAnimRafRef.current !== null) {
+      cancelAnimationFrame(jumpAnimRafRef.current);
+      jumpAnimRafRef.current = null;
+    }
+  }, []);
+
+  const markZoomingClass = useCallback(() => {
+    const el = containerRef.current;
     if (!el) return;
-    let wheelPendingZoom: { zoom: number; anchorRatio: number } | null = null;
-    let wheelRafId: number | null = null;
-    const flushWheelZoom = () => {
-      wheelRafId = null;
-      if (!wheelPendingZoom) return;
-      const p = wheelPendingZoom;
-      wheelPendingZoom = null;
-      onChangeZoomAnchoredRef.current(p.zoom, p.anchorRatio);
+    el.classList.add('is-zooming');
+    if (zoomingClassTimerRef.current !== null) {
+      window.clearTimeout(zoomingClassTimerRef.current);
+    }
+    zoomingClassTimerRef.current = window.setTimeout(() => {
+      el.classList.remove('is-zooming');
+      zoomingClassTimerRef.current = null;
+    }, 120);
+  }, []);
+
+  const scheduleZoomSettled = useCallback((nextZoom: number, immediate: boolean = false) => {
+    if (zoomSettledTimerRef.current !== null) {
+      window.clearTimeout(zoomSettledTimerRef.current);
+      zoomSettledTimerRef.current = null;
+    }
+    if (immediate) {
+      onZoomSettledRef.current(nextZoom);
+    } else {
+      zoomSettledTimerRef.current = window.setTimeout(() => {
+        zoomSettledTimerRef.current = null;
+        onZoomSettledRef.current(nextZoom);
+      }, 100);
+    }
+  }, []);
+
+  const applyZoomAnchored = useCallback(
+    (nextPxPerHour: number, explicitAnchorRatio?: number, immediateNotify: boolean = false) => {
+      cancelJumpAnimation();
+      const clampedZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, nextPxPerHour));
+      const cur = cameraStateRef.current;
+      if (clampedZoom === cur.pxPerHour) return;
+      const vw = viewportWidthRef.current || 1280;
+
+      let anchorRatio = explicitAnchorRatio ?? 0.5;
+      if (explicitAnchorRatio === undefined && !focusedTaskRef.current) {
+        const nowMs = parseLocalDateTime(nowAtRef.current).getTime();
+        const nowX = ((nowMs - cur.viewStartMs) / 3600000) * cur.pxPerHour;
+        if (nowX >= 0 && nowX <= vw) {
+          anchorRatio = nowX / Math.max(1, vw);
+        }
+      }
+
+      const anchorPx = vw * anchorRatio;
+      const timeAtAnchorMs = cur.viewStartMs + (anchorPx / cur.pxPerHour) * 3600000;
+      const nextViewStartMs = timeAtAnchorMs - (anchorPx / clampedZoom) * 3600000;
+
+      const nextCam = { viewStartMs: nextViewStartMs, pxPerHour: clampedZoom };
+      cameraStateRef.current = nextCam;
+      markZoomingClass();
+      setCamera(nextCam);
+      scheduleZoomSettled(clampedZoom, immediateNotify);
+    },
+    [cancelJumpAnimation, markZoomingClass, scheduleZoomSettled]
+  );
+
+  useImperativeHandle(
+    cameraRef,
+    () => ({
+      jumpToTime: (targetMs: number, leadRatio: number = 0.34, smooth: boolean = true) => {
+        cancelJumpAnimation();
+        const cur = cameraStateRef.current;
+        const vw = viewportWidthRef.current || 1280;
+        const targetViewStartMs = targetMs - ((vw * leadRatio) / cur.pxPerHour) * 3600000;
+
+        if (!smooth) {
+          const nextCam = { viewStartMs: targetViewStartMs, pxPerHour: cur.pxPerHour };
+          cameraStateRef.current = nextCam;
+          setCamera(nextCam);
+          return;
+        }
+
+        const startViewMs = cur.viewStartMs;
+        const deltaMs = targetViewStartMs - startViewMs;
+        if (Math.abs((deltaMs / 3600000) * cur.pxPerHour) < 2) {
+          const nextCam = { viewStartMs: targetViewStartMs, pxPerHour: cur.pxPerHour };
+          cameraStateRef.current = nextCam;
+          setCamera(nextCam);
+          return;
+        }
+
+        const startTs = performance.now();
+        const duration = 260;
+        const step = (nowTs: number) => {
+          const t = Math.min(1, (nowTs - startTs) / duration);
+          const eased = 1 - Math.pow(1 - t, 3);
+          const curZoom = cameraStateRef.current.pxPerHour;
+          const nextCam = { viewStartMs: startViewMs + deltaMs * eased, pxPerHour: curZoom };
+          cameraStateRef.current = nextCam;
+          setCamera(nextCam);
+          if (t < 1) {
+            jumpAnimRafRef.current = requestAnimationFrame(step);
+          } else {
+            jumpAnimRafRef.current = null;
+          }
+        };
+        jumpAnimRafRef.current = requestAnimationFrame(step);
+      },
+      zoomTo: (nextPxPerHour: number, anchorRatio?: number) => {
+        applyZoomAnchored(nextPxPerHour, anchorRatio, true);
+      },
+      setCamera: (viewStartMs: number, nextPxPerHour: number) => {
+        cancelJumpAnimation();
+        const clampedZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, nextPxPerHour));
+        const nextCam = { viewStartMs, pxPerHour: clampedZoom };
+        cameraStateRef.current = nextCam;
+        setCamera(nextCam);
+        scheduleZoomSettled(clampedZoom, true);
+      },
+      getCamera: () => ({
+        viewStartMs: cameraStateRef.current.viewStartMs,
+        pxPerHour: cameraStateRef.current.pxPerHour,
+        viewportWidth: viewportWidthRef.current,
+      }),
+    }),
+    [applyZoomAnchored, cancelJumpAnimation, scheduleZoomSettled]
+  );
+
+  // Track viewport width without any horizontal scroll listener
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const syncWidth = () => {
+      const w = el.clientWidth || window.innerWidth || 1280;
+      viewportWidthRef.current = w;
+      setViewportWidth((prev) => (prev === w ? prev : w));
     };
+    syncWidth();
+    const ro = new ResizeObserver(syncWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Wheel Zoom, Wheel Pan, 2-Finger Pinch Zoom, and 1-Finger Touch Pan — all batched in 1 rAF per frame
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    let wheelPendingZoom: { zoom: number; anchorRatio: number } | null = null;
+    let wheelPendingPanPx = 0;
+    let wheelRafId: number | null = null;
+
+    const flushWheel = () => {
+      wheelRafId = null;
+      if (wheelPendingZoom) {
+        const z = wheelPendingZoom;
+        wheelPendingZoom = null;
+        wheelPendingPanPx = 0;
+        applyZoomAnchored(z.zoom, z.anchorRatio, false);
+        return;
+      }
+      if (wheelPendingPanPx !== 0) {
+        const dx = wheelPendingPanPx;
+        wheelPendingPanPx = 0;
+        const cur = cameraStateRef.current;
+        const nextCam = {
+          viewStartMs: cur.viewStartMs + (dx / cur.pxPerHour) * 3600000,
+          pxPerHour: cur.pxPerHour,
+        };
+        cameraStateRef.current = nextCam;
+        setCamera(nextCam);
+      }
+    };
+
     const onNativeWheel = (e: WheelEvent) => {
       if (e.altKey || e.ctrlKey || e.metaKey) {
         e.preventDefault();
@@ -460,23 +650,27 @@ export function TimelineCanvas({
         );
         const clampedDelta = Math.max(-120, Math.min(120, e.deltaY));
         const factor = Math.exp(-clampedDelta * 0.0024);
-        const baseZoom = wheelPendingZoom ? wheelPendingZoom.zoom : pxPerHourRef.current;
+        const baseZoom = wheelPendingZoom ? wheelPendingZoom.zoom : cameraStateRef.current.pxPerHour;
         const next = Math.max(
           ZOOM_MIN,
           Math.min(ZOOM_MAX, Number((baseZoom * factor).toFixed(2)))
         );
         wheelPendingZoom = { zoom: next, anchorRatio };
         if (wheelRafId === null) {
-          wheelRafId = requestAnimationFrame(flushWheelZoom);
+          wheelRafId = requestAnimationFrame(flushWheel);
         }
         return;
       }
-      // Translate vertical wheel into smooth horizontal scroll when canvas fits vertically or Shift is held
-      if (Math.abs(e.deltaX) === 0 && e.deltaY !== 0) {
-        const hasVerticalScroll = el.scrollHeight > el.clientHeight + 4;
-        if (e.shiftKey || !hasVerticalScroll) {
-          e.preventDefault();
-          el.scrollLeft += e.deltaY;
+
+      const hasHorizontal = Math.abs(e.deltaX) > 0.5;
+      const hasVerticalScroll = el.scrollHeight > el.clientHeight + 4;
+      if (hasHorizontal || e.shiftKey || (!hasVerticalScroll && e.deltaY !== 0)) {
+        e.preventDefault();
+        cancelJumpAnimation();
+        const dx = hasHorizontal ? e.deltaX : e.deltaY;
+        wheelPendingPanPx += dx;
+        if (wheelRafId === null) {
+          wheelRafId = requestAnimationFrame(flushWheel);
         }
       }
     };
@@ -494,42 +688,107 @@ export function TimelineCanvas({
       const pending = pinchPendingRef.current;
       if (!pending) return;
       pinchPendingRef.current = null;
-      onChangeZoomAnchoredRef.current(pending.zoom, pending.anchorRatio);
+      applyZoomAnchored(pending.zoom, pending.anchorRatio, false);
+    };
+
+    let singleTouchPan: {
+      startX: number;
+      startY: number;
+      lastX: number;
+      mode: 'undecided' | 'pan-x' | 'scroll-y';
+    } | null = null;
+    let touchPanPendingPx = 0;
+    let touchPanRafId: number | null = null;
+
+    const flushTouchPan = () => {
+      touchPanRafId = null;
+      if (touchPanPendingPx === 0) return;
+      const dx = touchPanPendingPx;
+      touchPanPendingPx = 0;
+      const cur = cameraStateRef.current;
+      const nextCam = {
+        viewStartMs: cur.viewStartMs + (dx / cur.pxPerHour) * 3600000,
+        pxPerHour: cur.pxPerHour,
+      };
+      cameraStateRef.current = nextCam;
+      setCamera(nextCam);
     };
 
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length === 2) {
         e.preventDefault();
+        singleTouchPan = null;
         touchTapRef.current = null;
         clearHoldTimers();
         setInteraction(null);
         const { dist } = getTouchMetrics(e.touches);
         pinchStateRef.current = {
           startDist: dist,
-          startZoom: pxPerHourRef.current,
+          startZoom: cameraStateRef.current.pxPerHour,
+        };
+      } else if (e.touches.length === 1) {
+        singleTouchPan = {
+          startX: e.touches[0].clientX,
+          startY: e.touches[0].clientY,
+          lastX: e.touches[0].clientX,
+          mode: 'undecided',
         };
       }
     };
 
     const onTouchMove = (e: TouchEvent) => {
       const pinch = pinchStateRef.current;
-      if (!pinch || e.touches.length < 2) return;
-      e.preventDefault();
-      const { dist, midX } = getTouchMetrics(e.touches);
-      const scale = dist / pinch.startDist;
-      const nextZoom = Math.max(
-        ZOOM_MIN,
-        Math.min(ZOOM_MAX, Number((pinch.startZoom * scale).toFixed(2)))
-      );
-      const rect = el.getBoundingClientRect();
-      const anchorRatio = Math.max(0.05, Math.min(0.95, (midX - rect.left) / Math.max(1, rect.width)));
-      pinchPendingRef.current = { zoom: nextZoom, anchorRatio };
-      if (pinchRafRef.current === null) {
-        pinchRafRef.current = requestAnimationFrame(flushPinchZoom);
+      if (pinch && e.touches.length >= 2) {
+        e.preventDefault();
+        const { dist, midX } = getTouchMetrics(e.touches);
+        const scale = dist / pinch.startDist;
+        const nextZoom = Math.max(
+          ZOOM_MIN,
+          Math.min(ZOOM_MAX, Number((pinch.startZoom * scale).toFixed(2)))
+        );
+        const rect = el.getBoundingClientRect();
+        const anchorRatio = Math.max(
+          0.05,
+          Math.min(0.95, (midX - rect.left) / Math.max(1, rect.width))
+        );
+        pinchPendingRef.current = { zoom: nextZoom, anchorRatio };
+        if (pinchRafRef.current === null) {
+          pinchRafRef.current = requestAnimationFrame(flushPinchZoom);
+        }
+        return;
+      }
+
+      if (singleTouchPan && e.touches.length === 1) {
+        const cx = e.touches[0].clientX;
+        const cy = e.touches[0].clientY;
+        if (singleTouchPan.mode === 'undecided') {
+          const adx = Math.abs(cx - singleTouchPan.startX);
+          const ady = Math.abs(cy - singleTouchPan.startY);
+          if (adx > 8 && adx > ady * 1.15) {
+            singleTouchPan.mode = 'pan-x';
+            touchTapRef.current = null;
+            clearHoldTimers();
+          } else if (ady > 8) {
+            singleTouchPan.mode = 'scroll-y';
+          }
+        }
+        if (singleTouchPan.mode === 'pan-x') {
+          e.preventDefault();
+          cancelJumpAnimation();
+          const deltaX = singleTouchPan.lastX - cx;
+          singleTouchPan.lastX = cx;
+          touchPanPendingPx += deltaX;
+          if (touchPanRafId === null) {
+            touchPanRafId = requestAnimationFrame(flushTouchPan);
+          }
+        }
       }
     };
 
     const onTouchEndOrCancel = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        singleTouchPan = null;
+      }
       if (pinchStateRef.current && e.touches.length < 2) {
         if (pinchRafRef.current !== null) {
           cancelAnimationFrame(pinchRafRef.current);
@@ -561,148 +820,13 @@ export function TimelineCanvas({
       el.removeEventListener('gesturechange', onGesturePrevent);
       if (pinchRafRef.current !== null) cancelAnimationFrame(pinchRafRef.current);
       if (wheelRafId !== null) cancelAnimationFrame(wheelRafId);
+      if (touchPanRafId !== null) cancelAnimationFrame(touchPanRafId);
     };
-  }, [scrollContainerRef]);
-  const holdVisualTimerRef = useRef<number | null>(null);
-  const holdTriggerTimerRef = useRef<number | null>(null);
-  const holdFiredRef = useRef<boolean>(false);
-  const touchTapRef = useRef<{ x: number; y: number; nodeId: string } | null>(null);
-
-  const clearHoldTimers = useCallback(() => {
-    if (holdVisualTimerRef.current !== null) {
-      window.clearTimeout(holdVisualTimerRef.current);
-      holdVisualTimerRef.current = null;
-    }
-    if (holdTriggerTimerRef.current !== null) {
-      window.clearTimeout(holdTriggerTimerRef.current);
-      holdTriggerTimerRef.current = null;
-    }
-    setHoldingNodeId(null);
-  }, []);
-
-  useEffect(() => () => clearHoldTimers(), [clearHoldTimers]);
-
-  const nowDate = useMemo(() => parseLocalDateTime(nowAt), [nowAt]);
-
-  const { originDate, originIso, totalHours } = useMemo(() => {
-    if (focusedTask) {
-      const s = parseLocalDateTime(focusedTask.startAt);
-      const hrs = Math.max(1, diffMinutes(focusedTask.startAt, focusedTask.endAt) / 60);
-      return {
-        originDate: s,
-        originIso: focusedTask.startAt,
-        totalHours: hrs,
-      };
-    }
-    const d = startOfLocalDay(nowDate);
-    d.setDate(d.getDate() - pastDays);
-    return {
-      originDate: d,
-      originIso: toLocalDateTime(d),
-      totalHours: (pastDays + futureDays) * 24,
-    };
-  }, [focusedTask, nowDate, pastDays, futureDays]);
-
-  const horizonEndIso = useMemo(
-    () => toLocalDateTime(new Date(originDate.getTime() + totalHours * 3600000)),
-    [originDate, totalHours]
-  );
-
-  const totalWidth = Math.max(240, totalHours * pxPerHour);
-  const nowMinutesFromOrigin = diffMinutes(originIso, nowAt);
-  const nowLeftPx = (nowMinutesFromOrigin / 60) * pxPerHour;
-  const showNowLine = nowMinutesFromOrigin >= 0 && nowMinutesFromOrigin <= totalHours * 60;
-
-  const mountTimeRef = useRef<number>(Date.now());
-  const initialScrollSettledRef = useRef<boolean>(false);
-
-  const predictedZoom = predictedZoomScrollRef.current;
-  const effectiveScrollLeft =
-    predictedZoom && predictedZoom.pxPerHour === pxPerHour
-      ? predictedZoom.scrollLeft
-      : viewport.scrollLeft;
-
-  useLayoutEffect(() => {
-    lastZoomAtRef.current = Date.now();
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    el.classList.add('is-zooming');
-    if (zoomingTimerRef.current !== null) window.clearTimeout(zoomingTimerRef.current);
-    zoomingTimerRef.current = window.setTimeout(() => {
-      el.classList.remove('is-zooming');
-      zoomingTimerRef.current = null;
-    }, 140);
-    return () => {
-      if (zoomingTimerRef.current !== null) {
-        window.clearTimeout(zoomingTimerRef.current);
-        zoomingTimerRef.current = null;
-      }
-    };
-  }, [pxPerHour, scrollContainerRef]);
-
-  useLayoutEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-
-    let rafId = 0;
-    const syncViewport = (fromScrollEvent: boolean = false) => {
-      rafId = 0;
-      const pred = predictedZoomScrollRef.current;
-      if (pred && pred.pxPerHour === pxPerHourRef.current) {
-        predictedZoomScrollRef.current = null;
-      }
-      setViewport((prev) => {
-        const widthNow = el.clientWidth || 1280;
-        const currPx = pxPerHourRef.current;
-        if (prev.pxPerHour !== currPx || prev.width !== widthNow) {
-          return { scrollLeft: el.scrollLeft, width: widthNow, pxPerHour: currPx };
-        }
-        const step = Math.min(240, Math.max(48, Math.round(widthNow * 0.2)));
-        if (Math.abs(prev.scrollLeft - el.scrollLeft) < step) return prev;
-        return { scrollLeft: el.scrollLeft, width: widthNow, pxPerHour: currPx };
-      });
-
-      if (fromScrollEvent && el.scrollLeft > 40) {
-        initialScrollSettledRef.current = true;
-      }
-
-      // Only expand infinite horizon on actual scroll after initial centering settled (and not mid-zoom)
-      const readyToExpand =
-        initialScrollSettledRef.current || (fromScrollEvent && Date.now() - mountTimeRef.current > 350);
-      const recentlyZoomed = Date.now() - lastZoomAtRef.current < 300;
-
-      if (readyToExpand && !recentlyZoomed && !focusedTask && el.scrollWidth > el.clientWidth + 40) {
-        const edgeMargin = Math.max(480, el.clientWidth * 0.65);
-        const distRight = el.scrollWidth - (el.scrollLeft + el.clientWidth);
-        if (distRight < edgeMargin && lastRequestedFutureRef.current !== futureDaysRef.current) {
-          lastRequestedFutureRef.current = futureDaysRef.current;
-          onExtendHorizonRef.current('future');
-        } else if (el.scrollLeft < edgeMargin && lastRequestedPastRef.current !== pastDaysRef.current) {
-          lastRequestedPastRef.current = pastDaysRef.current;
-          onExtendHorizonRef.current('past');
-        }
-      }
-    };
-
-    const onScroll = () => {
-      if (!rafId) rafId = requestAnimationFrame(() => syncViewport(true));
-    };
-
-    syncViewport(false);
-    el.addEventListener('scroll', onScroll, { passive: true });
-    const ro = new ResizeObserver(() => syncViewport(false));
-    ro.observe(el);
-
-    return () => {
-      el.removeEventListener('scroll', onScroll);
-      ro.disconnect();
-      if (rafId) cancelAnimationFrame(rafId);
-    };
-  }, [scrollContainerRef, predictedZoomScrollRef, pxPerHour, focusedTask?.id]);
+  }, [applyZoomAnchored, cancelJumpAnimation, clearHoldTimers]);
 
   // Space+Drag or Middle-Click Canvas Panning
   useEffect(() => {
-    const el = scrollContainerRef.current;
+    const el = containerRef.current;
     if (!el) return;
 
     const isEditableTarget = (target: EventTarget | null) => {
@@ -741,13 +865,14 @@ export function TimelineCanvas({
       if (!shouldPan) return;
       e.preventDefault();
       e.stopPropagation();
+      cancelJumpAnimation();
       clearHoldTimers();
       setInteraction(null);
       panRef.current = {
         active: true,
         startX: e.clientX,
         startY: e.clientY,
-        startScrollLeft: el.scrollLeft,
+        startViewStartMs: cameraStateRef.current.viewStartMs,
         startScrollTop: el.scrollTop,
       };
       el.classList.add('is-panning');
@@ -756,7 +881,14 @@ export function TimelineCanvas({
     const onPanPointerMove = (e: PointerEvent) => {
       const pan = panRef.current;
       if (!pan || !pan.active) return;
-      el.scrollLeft = pan.startScrollLeft - (e.clientX - pan.startX);
+      const cur = cameraStateRef.current;
+      const dx = e.clientX - pan.startX;
+      const nextCam = {
+        viewStartMs: pan.startViewStartMs - (dx / cur.pxPerHour) * 3600000,
+        pxPerHour: cur.pxPerHour,
+      };
+      cameraStateRef.current = nextCam;
+      setCamera(nextCam);
       el.scrollTop = pan.startScrollTop - (e.clientY - pan.startY);
     };
 
@@ -784,27 +916,53 @@ export function TimelineCanvas({
       window.removeEventListener('pointercancel', onPanPointerEnd);
       el.classList.remove('is-pan-ready', 'is-panning');
     };
-  }, [scrollContainerRef, clearHoldTimers]);
-
-  const padHours = Math.max(400, viewport.width * 0.55) / Math.max(0.5, pxPerHour);
-  const rawVisStart = effectiveScrollLeft / pxPerHour - padHours;
-  const rawVisEnd = (effectiveScrollLeft + viewport.width) / pxPerHour + padHours;
-  const visibleStartHour = Math.max(
-    0,
-    pxPerHour < 16 ? Math.floor(rawVisStart / 24) * 24 : Math.floor(rawVisStart)
-  );
-  const visibleEndHour = Math.min(
-    totalHours,
-    pxPerHour < 16 ? Math.ceil(rawVisEnd / 24) * 24 : Math.ceil(rawVisEnd)
-  );
+  }, [cancelJumpAnimation, clearHoldTimers]);
 
   useEffect(() => {
-    const startHr = Math.max(0, effectiveScrollLeft / pxPerHour);
-    const endHr = Math.min(totalHours, (effectiveScrollLeft + viewport.width) / pxPerHour);
-    const startDt = new Date(originDate.getTime() + startHr * 3600000);
-    const endDt = new Date(originDate.getTime() + Math.max(startHr, endHr - 1) * 3600000);
-    onVisiblePeriodChange(formatVisibleMonthRange(startDt, endDt));
-  }, [effectiveScrollLeft, viewport.width, pxPerHour, originDate, totalHours, onVisiblePeriodChange]);
+    return () => {
+      if (zoomSettledTimerRef.current !== null) window.clearTimeout(zoomSettledTimerRef.current);
+      if (zoomingClassTimerRef.current !== null) window.clearTimeout(zoomingClassTimerRef.current);
+      cancelJumpAnimation();
+    };
+  }, [cancelJumpAnimation]);
+
+  const { viewStartMs, pxPerHour } = camera;
+  const nowDate = useMemo(() => parseLocalDateTime(nowAt), [nowAt]);
+  const nowMs = nowDate.getTime();
+  const todayDayKey = nowAt.slice(0, 10);
+  const snapAnchorIso = useMemo(
+    () => `${todayDayKey}T00:00`,
+    [todayDayKey]
+  );
+  const snapAnchorMs = useMemo(
+    () => parseLocalDateTime(snapAnchorIso).getTime(),
+    [snapAnchorIso]
+  );
+
+  const msToX = useCallback(
+    (ms: number) => ((ms - viewStartMs) / 3600000) * pxPerHour,
+    [viewStartMs, pxPerHour]
+  );
+
+  const visibleStartMs = viewStartMs - (120 / pxPerHour) * 3600000;
+  const visibleEndMs = viewStartMs + ((viewportWidth + 120) / pxPerHour) * 3600000;
+  const horizonEndIso = useMemo(
+    () => toLocalDateTime(new Date(Math.max(visibleEndMs, nowMs) + 30 * 86400000)),
+    [visibleEndMs, nowMs]
+  );
+
+  const nowLeftPx = msToX(nowMs);
+  const showNowLine = nowLeftPx >= -40 && nowLeftPx <= viewportWidth + 40;
+
+  useEffect(() => {
+    const startDt = new Date(viewStartMs);
+    const endDt = new Date(viewStartMs + Math.max(1, viewportWidth / pxPerHour - 1) * 3600000);
+    const label = formatVisibleMonthRange(startDt, endDt);
+    if (label !== lastPeriodLabelRef.current) {
+      lastPeriodLabelRef.current = label;
+      onVisiblePeriodChange(label);
+    }
+  }, [viewStartMs, viewportWidth, pxPerHour, onVisiblePeriodChange]);
 
   const loadNodes = useMemo(() => nodes.filter((n) => getTaskProgress(n) < 100), [nodes]);
   const dayLoadCache = useMemo(
@@ -813,8 +971,6 @@ export function TimelineCanvas({
   );
 
   const visibleDays = useMemo(() => {
-    const firstDayMidnight = startOfLocalDay(originDate);
-    const originEndDate = new Date(originDate.getTime() + totalHours * 3600000);
     const list: Array<{
       key: string;
       date: Date;
@@ -826,35 +982,21 @@ export function TimelineCanvas({
       loadCount: number;
     }> = [];
 
-    const totalCalDays = Math.ceil(
-      (originEndDate.getTime() - firstDayMidnight.getTime()) / 86400000
-    );
+    const firstDayStart = startOfLocalDay(new Date(visibleStartMs));
 
-    const minDayIdx = Math.max(
-      0,
-      Math.floor(
-        (visibleStartHour * 3600000 + originDate.getTime() - firstDayMidnight.getTime()) / 86400000
-      )
-    );
-    const maxDayIdx = Math.min(
-      totalCalDays - 1,
-      Math.ceil(
-        (visibleEndHour * 3600000 + originDate.getTime() - firstDayMidnight.getTime()) / 86400000
-      )
-    );
-
-    for (let i = minDayIdx; i <= maxDayIdx; i++) {
-      const dayStart = new Date(firstDayMidnight);
+    for (let i = 0; i < 420; i++) {
+      const dayStart = new Date(firstDayStart);
       dayStart.setDate(dayStart.getDate() + i);
+      const startMs = dayStart.getTime();
+      if (startMs > visibleEndMs) break;
+
       const dayEnd = new Date(dayStart);
       dayEnd.setDate(dayEnd.getDate() + 1);
+      const endMs = dayEnd.getTime();
+      if (endMs < visibleStartMs) continue;
 
-      const clampedStartMs = Math.max(originDate.getTime(), dayStart.getTime());
-      const clampedEndMs = Math.min(originEndDate.getTime(), dayEnd.getTime());
-      if (clampedEndMs <= clampedStartMs) continue;
-
-      const leftPx = ((clampedStartMs - originDate.getTime()) / 3600000) * pxPerHour;
-      const widthPx = ((clampedEndMs - clampedStartMs) / 3600000) * pxPerHour;
+      const leftPx = ((startMs - viewStartMs) / 3600000) * pxPerHour;
+      const widthPx = ((endMs - startMs) / 3600000) * pxPerHour;
       const dayNum = dayStart.getDay();
       const dateKey = `${dayStart.getFullYear()}-${dayStart.getMonth()}-${dayStart.getDate()}`;
       let cog = dayLoadCache.get(dateKey);
@@ -875,7 +1017,7 @@ export function TimelineCanvas({
       });
     }
     return list;
-  }, [originDate, totalHours, visibleStartHour, visibleEndHour, pxPerHour, nowDate, loadNodes, dayLoadCache]);
+  }, [visibleStartMs, visibleEndMs, viewStartMs, pxPerHour, nowDate, loadNodes, dayLoadCache]);
 
   const tickStepMins = useMemo(() => {
     if (pxPerHour >= 110) return 30;
@@ -887,43 +1029,29 @@ export function TimelineCanvas({
 
   const visibleHourTicks = useMemo(() => {
     if (tickStepMins === 0) return [];
-    const firstVisibleMs = originDate.getTime() + visibleStartHour * 3600000;
-    const lastVisibleMs = Math.min(
-      originDate.getTime() + totalHours * 3600000,
-      originDate.getTime() + visibleEndHour * 3600000
-    );
-    const dayFloor = startOfLocalDay(new Date(firstVisibleMs));
+    const dayFloor = startOfLocalDay(new Date(visibleStartMs));
     const stepMs = tickStepMins * 60000;
-    const startStepIdx = Math.max(
-      0,
-      Math.floor((firstVisibleMs - dayFloor.getTime()) / stepMs)
-    );
-
+    const startStepIdx = Math.max(0, Math.floor((visibleStartMs - dayFloor.getTime()) / stepMs));
     const out: Array<{ key: number; leftPx: number; label: string; isMidnight: boolean }> = [];
-    for (let idx = startStepIdx; ; idx++) {
+    for (let idx = startStepIdx; idx < startStepIdx + 400; idx++) {
       const ms = dayFloor.getTime() + idx * stepMs;
-      if (ms > lastVisibleMs) break;
-      if (ms < originDate.getTime()) continue;
+      if (ms > visibleEndMs) break;
       const d = new Date(ms);
       const minsOfDay = d.getHours() * 60 + d.getMinutes();
       out.push({
         key: ms,
-        leftPx: ((ms - originDate.getTime()) / 3600000) * pxPerHour,
+        leftPx: ((ms - viewStartMs) / 3600000) * pxPerHour,
         label: formatHour(d),
         isMidnight: minsOfDay === 0,
       });
     }
     return out;
-  }, [tickStepMins, originDate, totalHours, visibleStartHour, visibleEndHour, pxPerHour]);
-
-  const visibleLeftPx = visibleStartHour * pxPerHour;
-  const visibleRightPx = visibleEndHour * pxPerHour;
-  const visibleWidthPx = Math.max(240, visibleRightPx - visibleLeftPx);
+  }, [tickStepMins, visibleStartMs, visibleEndMs, viewStartMs, pxPerHour]);
 
   const gridBackdropStyle = useMemo(() => {
     const dayW = 24 * pxPerHour;
-    const firstMidnight = startOfLocalDay(originDate);
-    const offsetPx = ((firstMidnight.getTime() - originDate.getTime()) / 3600000) * pxPerHour;
+    const firstMidnight = startOfLocalDay(new Date(viewStartMs));
+    const offsetPx = ((firstMidnight.getTime() - viewStartMs) / 3600000) * pxPerHour;
     const layers: string[] = [
       `repeating-linear-gradient(90deg, var(--grid-day-line) 0 1px, transparent 1px ${dayW}px)`,
     ];
@@ -934,20 +1062,17 @@ export function TimelineCanvas({
       );
     }
     return {
-      left: `${visibleLeftPx}px`,
-      width: `${visibleWidthPx}px`,
       backgroundImage: layers.join(', '),
-      backgroundPosition: `${offsetPx - visibleLeftPx}px 0`,
+      backgroundPosition: `${offsetPx}px 0`,
     };
-  }, [pxPerHour, tickStepMins, originDate, visibleLeftPx, visibleWidthPx]);
+  }, [pxPerHour, tickStepMins, viewStartMs]);
 
   const todayColLeft = useMemo(() => {
     const todayStart = startOfLocalDay(nowDate);
-    return ((todayStart.getTime() - originDate.getTime()) / 3600000) * pxPerHour;
-  }, [nowDate, originDate, pxPerHour]);
+    return ((todayStart.getTime() - viewStartMs) / 3600000) * pxPerHour;
+  }, [nowDate, viewStartMs, pxPerHour]);
   const dayColWidth = 24 * pxPerHour;
 
-  // Routine zones shaded on visible days when zoomed to Hours
   const visibleRoutineBands = useMemo(() => {
     if (pxPerHour < 18 || routineZones.length === 0) return [];
     const bands: Array<{ key: string; leftPx: number; widthPx: number; color: string; label: string }> = [];
@@ -956,7 +1081,7 @@ export function TimelineCanvas({
       for (const rz of routineZones) {
         const leftMs = dayMidnightMs + rz.startHour * 3600000;
         const rightMs = dayMidnightMs + rz.endHour * 3600000;
-        const leftPx = ((leftMs - originDate.getTime()) / 3600000) * pxPerHour;
+        const leftPx = ((leftMs - viewStartMs) / 3600000) * pxPerHour;
         const widthPx = ((rightMs - leftMs) / 3600000) * pxPerHour;
         bands.push({
           key: `${day.key}-${rz.id}`,
@@ -968,19 +1093,23 @@ export function TimelineCanvas({
       }
     }
     return bands;
-  }, [pxPerHour, routineZones, visibleDays, originDate]);
+  }, [pxPerHour, routineZones, visibleDays, viewStartMs]);
 
-  const clientXToMinutesFromOrigin = useCallback(
-    (clientX: number): number => {
-      const el = scrollContainerRef.current;
-      if (!el) return 0;
-      const rect = el.getBoundingClientRect();
-      const xInCanvas = clientX - rect.left + el.scrollLeft;
-      const rawMins = (xInCanvas / pxPerHour) * 60;
-      return focusedTask ? Math.max(0, Math.min(totalHours * 60, rawMins)) : rawMins;
-    },
-    [pxPerHour, scrollContainerRef, focusedTask, totalHours]
-  );
+  const clientXToMinutesFromAnchor = useCallback((clientX: number): number => {
+    const el = containerRef.current;
+    const rect = el?.getBoundingClientRect();
+    const relX = rect ? clientX - rect.left : clientX;
+    const cam = cameraStateRef.current;
+    const msAtPointer = cam.viewStartMs + (relX / cam.pxPerHour) * 3600000;
+    const rawMins = (msAtPointer - snapAnchorMs) / 60000;
+    const ft = focusedTaskRef.current;
+    if (ft) {
+      const minM = diffMinutes(snapAnchorIso, ft.startAt);
+      const maxM = diffMinutes(snapAnchorIso, ft.endAt);
+      return Math.max(minM, Math.min(maxM, rawMins));
+    }
+    return rawMins;
+  }, [snapAnchorMs, snapAnchorIso]);
 
   const defaultCreateDurationMins = useMemo(() => {
     const base =
@@ -991,8 +1120,12 @@ export function TimelineCanvas({
         : pxPerHour >= 10
         ? 720
         : 4320;
-    return focusedTask ? Math.min(base, Math.max(60, Math.round((totalHours * 60) / 3))) : base;
-  }, [pxPerHour, focusedTask, totalHours]);
+    if (focusedTask) {
+      const span = Math.max(60, diffMinutes(focusedTask.startAt, focusedTask.endAt));
+      return Math.min(base, Math.max(60, Math.round(span / 3)));
+    }
+    return base;
+  }, [pxPerHour, focusedTask]);
 
   const defaultSubDurationMins = useMemo(() => {
     if (pxPerHour >= 110) return 60;
@@ -1020,28 +1153,24 @@ export function TimelineCanvas({
 
   const isInteracting = Boolean(interaction);
   const latestInteractionCtxRef = useRef({
-    pxPerHour,
-    originIso,
+    snapAnchorIso,
     focusedTask,
-    totalHours,
     defaultCreateDurationMins,
     defaultSubDurationMins,
     clearHoldTimers,
-    clientXToMinutesFromOrigin,
+    clientXToMinutesFromAnchor,
     onCreateNodeRange,
     onOpenNode,
     onToggleSelect,
     onUpdateNodeRange,
   });
   latestInteractionCtxRef.current = {
-    pxPerHour,
-    originIso,
+    snapAnchorIso,
     focusedTask,
-    totalHours,
     defaultCreateDurationMins,
     defaultSubDurationMins,
     clearHoldTimers,
-    clientXToMinutesFromOrigin,
+    clientXToMinutesFromAnchor,
     onCreateNodeRange,
     onOpenNode,
     onToggleSelect,
@@ -1058,17 +1187,17 @@ export function TimelineCanvas({
       const cur = interactionRef.current;
       if (!cur) return;
       const ctx = latestInteractionCtxRef.current;
-      const el = scrollContainerRef.current;
-      const scrollDelta = el ? el.scrollLeft - cur.startScrollLeft : 0;
-      const dx = clientX - cur.startClientX + scrollDelta;
-      const hasMoved = cur.moved || Math.abs(clientX - cur.startClientX) > 5 || Math.abs(scrollDelta) > 5;
+      const cam = cameraStateRef.current;
+      const panDeltaPx = ((cam.viewStartMs - cur.startViewStartMs) / 3600000) * cam.pxPerHour;
+      const dx = clientX - cur.startClientX + panDeltaPx;
+      const hasMoved = cur.moved || Math.abs(clientX - cur.startClientX) > 5 || Math.abs(panDeltaPx) > 5;
       if (hasMoved) ctx.clearHoldTimers();
 
       const applySnap = (m: number) =>
-        freePrecision ? Math.round(m) : snapMinutes(m, ctx.pxPerHour);
+        freePrecision ? Math.round(m) : snapMinutes(m, cam.pxPerHour);
 
       if (cur.kind === 'create-node') {
-        const mins = applySnap(ctx.clientXToMinutesFromOrigin(clientX));
+        const mins = applySnap(ctx.clientXToMinutesFromAnchor(clientX));
         const next: InteractionState = {
           ...cur,
           currentMinutes: mins,
@@ -1080,7 +1209,7 @@ export function TimelineCanvas({
         return;
       }
 
-      const rawDeltaMins = (dx / ctx.pxPerHour) * 60;
+      const rawDeltaMins = (dx / cam.pxPerHour) * 60;
       const snappedDelta = applySnap(rawDeltaMins);
 
       if (cur.kind === 'move-node') {
@@ -1150,24 +1279,27 @@ export function TimelineCanvas({
     const tickAutoScroll = () => {
       autoScrollRaf = null;
       const cur = interactionRef.current;
-      const el = scrollContainerRef.current;
+      const el = containerRef.current;
       if (!cur || !el) return;
       const rect = el.getBoundingClientRect();
       const edgeZone = 56;
-      let scrollDelta = 0;
+      let scrollDeltaPx = 0;
       if (cur.lastClientX < rect.left + edgeZone) {
         const ratio = Math.min(1, (rect.left + edgeZone - cur.lastClientX) / edgeZone);
-        scrollDelta = -Math.max(3, Math.round(ratio * 14));
+        scrollDeltaPx = -Math.max(3, Math.round(ratio * 14));
       } else if (cur.lastClientX > rect.right - edgeZone) {
         const ratio = Math.min(1, (cur.lastClientX - (rect.right - edgeZone)) / edgeZone);
-        scrollDelta = Math.max(3, Math.round(ratio * 14));
+        scrollDeltaPx = Math.max(3, Math.round(ratio * 14));
       }
-      if (scrollDelta !== 0) {
-        const prevLeft = el.scrollLeft;
-        el.scrollLeft = Math.max(0, el.scrollLeft + scrollDelta);
-        if (el.scrollLeft !== prevLeft) {
-          applyAtClientX(cur.lastClientX, lastFreePrecision);
-        }
+      if (scrollDeltaPx !== 0) {
+        const cam = cameraStateRef.current;
+        const nextCam = {
+          viewStartMs: cam.viewStartMs + (scrollDeltaPx / cam.pxPerHour) * 3600000,
+          pxPerHour: cam.pxPerHour,
+        };
+        cameraStateRef.current = nextCam;
+        setCamera(nextCam);
+        applyAtClientX(cur.lastClientX, lastFreePrecision);
         autoScrollRaf = requestAnimationFrame(tickAutoScroll);
       }
     };
@@ -1175,7 +1307,7 @@ export function TimelineCanvas({
     const handlePointerMove = (e: PointerEvent) => {
       lastFreePrecision = e.altKey;
       applyAtClientX(e.clientX, e.altKey);
-      const el = scrollContainerRef.current;
+      const el = containerRef.current;
       if (el) {
         const rect = el.getBoundingClientRect();
         const nearEdge = e.clientX < rect.left + 56 || e.clientX > rect.right - 56;
@@ -1212,8 +1344,9 @@ export function TimelineCanvas({
 
         if (maxM - minM < 30) maxM = minM + 60;
         if (ctx.focusedTask) {
-          const maxBound = ctx.totalHours * 60;
-          minM = Math.max(0, Math.min(maxBound - 30, minM));
+          const minBound = diffMinutes(ctx.snapAnchorIso, ctx.focusedTask.startAt);
+          const maxBound = diffMinutes(ctx.snapAnchorIso, ctx.focusedTask.endAt);
+          minM = Math.max(minBound, Math.min(maxBound - 30, minM));
           maxM = Math.max(minM + 30, Math.min(maxBound, maxM));
         }
 
@@ -1236,8 +1369,8 @@ export function TimelineCanvas({
 
         ctx.onCreateNodeRange(
           cur.parentId,
-          addMinutes(ctx.originIso, minM),
-          addMinutes(ctx.originIso, maxM),
+          addMinutes(ctx.snapAnchorIso, minM),
+          addMinutes(ctx.snapAnchorIso, maxM),
           rect
         );
       } else {
@@ -1285,7 +1418,7 @@ export function TimelineCanvas({
       window.removeEventListener('pointercancel', handlePointerUp);
       window.removeEventListener('keydown', handleKeyDown, { capture: true });
     };
-  }, [isInteracting, scrollContainerRef]);
+  }, [isInteracting]);
 
   const dragGhostSpan = useMemo(() => {
     if (!interaction || interaction.kind !== 'create-node') return null;
@@ -1297,13 +1430,15 @@ export function TimelineCanvas({
       ? Math.max(interaction.anchorMinutes, interaction.currentMinutes)
       : interaction.anchorMinutes + fallbackDur;
     const spanM = Math.max(30, maxM - minM);
+    const startIso = addMinutes(snapAnchorIso, minM);
+    const leftPx = msToX(parseLocalDateTime(startIso).getTime());
     return {
       parentId: interaction.parentId,
-      leftPx: (minM / 60) * pxPerHour,
+      leftPx,
       widthPx: (spanM / 60) * pxPerHour,
-      label: formatShortDateTime(addMinutes(originIso, minM)),
+      label: formatShortDateTime(startIso),
     };
-  }, [interaction, pxPerHour, originIso, defaultCreateDurationMins, defaultSubDurationMins]);
+  }, [interaction, pxPerHour, snapAnchorIso, msToX, defaultCreateDurationMins, defaultSubDurationMins]);
 
   // Filter + Sort nodes
   const filteredNodes = useMemo(() => {
@@ -1371,7 +1506,6 @@ export function TimelineCanvas({
         items: sorted.filter((n) => (n.priority ?? 3) === p.id),
       })).filter((g) => g.items.length > 0);
     }
-    // energy
     return [
       { id: 'en-high', title: 'Energia Profunda', badge: '', items: sorted.filter((n) => n.energy === 'high') },
       { id: 'en-med', title: 'Fluxo Constante', badge: '', items: sorted.filter((n) => !n.energy || n.energy === 'medium') },
@@ -1389,20 +1523,31 @@ export function TimelineCanvas({
     [pxPerHour, filteredNodes]
   );
 
+  // Quantize packing zoom tier so rows remain 100% stable during wheel/pinch zoom and pan
+  const packZoomBucket = pxPerHour < 4 ? 2.5 : pxPerHour < 12 ? 8 : pxPerHour < 32 ? 20 : 60;
+  const packHorizonIso = useMemo(
+    () => addHours(snapAnchorIso, 24 * 120),
+    [snapAnchorIso]
+  );
+  const packNowLeftPx = useMemo(
+    () => (diffMinutes(snapAnchorIso, nowAt) / 60) * packZoomBucket,
+    [snapAnchorIso, nowAt, packZoomBucket]
+  );
+
   const packedSections = useMemo(
     () =>
       sections.map((sec) => ({
         ...sec,
         rows: packTopLevelRows(
           sec.items,
-          originIso,
-          pxPerHour,
-          horizonEndIso,
+          snapAnchorIso,
+          packZoomBucket,
+          packHorizonIso,
           focusedTask ? undefined : nowAt,
-          focusedTask ? undefined : nowLeftPx
+          focusedTask ? undefined : packNowLeftPx
         ),
       })),
-    [sections, originIso, pxPerHour, horizonEndIso, focusedTask, nowAt, nowLeftPx]
+    [sections, snapAnchorIso, packZoomBucket, packHorizonIso, focusedTask, nowAt, packNowLeftPx]
   );
 
   const hasAnyDependencies = useMemo(
@@ -1413,26 +1558,30 @@ export function TimelineCanvas({
     [focusedTask, groupBy, nodes]
   );
 
-  // Compute SVG dependency paths across packed horizontal rows
   const barLayoutMap = useMemo(() => {
-    const map = new Map<string, { left: number; width: number; rowIdx: number }>();
+    if (!hasAnyDependencies) return new Map<string, { startAt: string; endAt: string; rowIdx: number }>();
+    const map = new Map<string, { startAt: string; endAt: string; rowIdx: number }>();
     let rowIdx = 0;
     for (const sec of packedSections) {
       if (collapsedGroups[sec.id]) continue;
       for (const row of sec.rows) {
         for (const entry of row) {
-          map.set(entry.node.id, { left: entry.leftPx, width: entry.widthPx, rowIdx });
+          map.set(entry.node.id, {
+            startAt: entry.node.startAt,
+            endAt: getEffectiveEndAt(entry.node, horizonEndIso),
+            rowIdx,
+          });
         }
         rowIdx++;
       }
     }
     return map;
-  }, [packedSections, collapsedGroups]);
+  }, [hasAnyDependencies, packedSections, collapsedGroups, horizonEndIso]);
 
   const barHeight = compactMode ? 40 : 54;
   const rowStep = compactMode ? 50 : 66;
 
-  // Recursive infinite details sub-lane renderer
+  // Recursive infinite details sub-lane renderer (viewport-relative)
   const renderDetailsLane = (
     parentNode: TaskNode,
     parentLeftRelative: number,
@@ -1460,8 +1609,9 @@ export function TimelineCanvas({
       const rawEndIso = `${cycleAnchorDay}T${slotEndTime}`;
       const slotEndIso = rawEndIso > slotStartIso ? rawEndIso : `${cycleAnchorDay}T23:59`;
 
-      const rawSlotLeft = (diffMinutes(originIso, slotStartIso) / 60) * pxPerHour - parentAbsLeftPx;
-      continuousCycleLeftPx = Math.max(0, rawSlotLeft);
+      const rawSlotLeft = msToX(parseLocalDateTime(slotStartIso).getTime()) - parentAbsLeftPx;
+      const minInset = parentAbsLeftPx < 0 ? Math.round(-parentAbsLeftPx + 12) : 0;
+      continuousCycleLeftPx = Math.max(minInset, rawSlotLeft);
       continuousCycleSlotStart = slotStartIso;
       const slotWidthPx = Math.max(
         160,
@@ -1483,13 +1633,19 @@ export function TimelineCanvas({
     } else {
       rows = packChildrenIntoRowArrays(
         parentNode.children,
-        originIso,
+        viewStartMs,
         pxPerHour,
         parentAbsLeftPx,
         interaction,
         parentDeltaMins
       );
     }
+
+    const hoverLeftInLane =
+      hoverGhost?.kind === 'details' && hoverGhost.parentId === parentNode.id
+        ? msToX(parseLocalDateTime(addMinutes(snapAnchorIso, hoverGhost.startMinutes)).getTime()) -
+          parentAbsLeftPx
+        : 0;
 
     return (
       <div
@@ -1512,7 +1668,7 @@ export function TimelineCanvas({
           const closestLane = target.closest('.details-sub-lane');
           if (closestLane !== e.currentTarget) return;
           e.stopPropagation();
-          const mins = snapMinutes(clientXToMinutesFromOrigin(e.clientX), pxPerHour);
+          const mins = snapMinutes(clientXToMinutesFromAnchor(e.clientX), pxPerHour);
           setHoverGhost((prev) => {
             if (
               prev?.kind === 'details' &&
@@ -1541,7 +1697,7 @@ export function TimelineCanvas({
           const closestLane = target.closest('.details-sub-lane');
           if (closestLane !== e.currentTarget) return;
           e.stopPropagation();
-          const mins = snapMinutes(clientXToMinutesFromOrigin(e.clientX), pxPerHour);
+          const mins = snapMinutes(clientXToMinutesFromAnchor(e.clientX), pxPerHour);
           setHoverGhost(null);
           setInteraction({
             kind: 'create-node',
@@ -1550,7 +1706,7 @@ export function TimelineCanvas({
             currentMinutes: mins + defaultSubDurationMins,
             startClientX: e.clientX,
             startClientY: e.clientY,
-            startScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
+            startViewStartMs: cameraStateRef.current.viewStartMs,
             lastClientX: e.clientX,
             moved: false,
             laneEl: e.currentTarget,
@@ -1565,10 +1721,7 @@ export function TimelineCanvas({
               <div
                 className="detail-hover-ghost"
                 style={{
-                  left: `${Math.max(
-                    4,
-                    (hoverGhost.startMinutes / 60) * pxPerHour - parentAbsLeftPx
-                  )}px`,
+                  left: `${Math.max(4, hoverLeftInLane)}px`,
                   width: `${Math.max(92, (hoverGhost.durationMinutes / 60) * pxPerHour)}px`,
                 }}
               >
@@ -1600,10 +1753,7 @@ export function TimelineCanvas({
                   <div
                     className="detail-hover-ghost"
                     style={{
-                      left: `${Math.max(
-                        4,
-                        (hoverGhost.startMinutes / 60) * pxPerHour - parentAbsLeftPx
-                      )}px`,
+                      left: `${Math.max(4, hoverLeftInLane)}px`,
                       width: `${Math.max(92, (hoverGhost.durationMinutes / 60) * pxPerHour)}px`,
                     }}
                   >
@@ -1670,6 +1820,22 @@ export function TimelineCanvas({
                       e.stopPropagation();
                       onOpenContextMenu(child.id, e.clientX, e.clientY);
                     }}
+                    onDoubleClick={
+                      isContinuousParent
+                        ? undefined
+                        : (e) => {
+                            const target = e.target as HTMLElement;
+                            if (
+                              target.closest('.detail-check-btn') ||
+                              target.closest('.detail-expand-btn') ||
+                              target.closest('.bar-edge-handle')
+                            ) {
+                              return;
+                            }
+                            e.stopPropagation();
+                            onFocusTask(child.id);
+                          }
+                    }
                     onClick={
                       isContinuousParent
                         ? (e) => {
@@ -1691,22 +1857,6 @@ export function TimelineCanvas({
                             });
                           }
                         : undefined
-                    }
-                    onDoubleClick={
-                      isContinuousParent
-                        ? undefined
-                        : (e) => {
-                            const target = e.target as HTMLElement;
-                            if (
-                              target.closest('.detail-check-btn') ||
-                              target.closest('.detail-expand-btn') ||
-                              target.closest('.bar-edge-handle')
-                            ) {
-                              return;
-                            }
-                            e.stopPropagation();
-                            onFocusTask(child.id);
-                          }
                     }
                     onPointerDown={(e) => {
                       if (isContinuousParent) return;
@@ -1735,7 +1885,7 @@ export function TimelineCanvas({
                         parentId: parentNode.id,
                         startClientX: e.clientX,
                         startClientY: e.clientY,
-                        startScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
+                        startViewStartMs: cameraStateRef.current.viewStartMs,
                         lastClientX: e.clientX,
                         origStartAt: child.startAt,
                         origEndAt: child.endAt,
@@ -1817,7 +1967,12 @@ export function TimelineCanvas({
             {rowItems
               .filter((item) => item.node.expanded && item.node.mode === 'checklist')
               .map((item) => {
-                const childAbsLeft = parentAbsLeftPx + item.left;
+                const nestedRelLeft = Math.max(0, item.left);
+                const nestedAbsLeft = parentAbsLeftPx + nestedRelLeft;
+                const nestedWidth = Math.max(
+                  32,
+                  Math.min(viewportWidth + 12 - nestedAbsLeft, item.width - Math.max(0, -item.left))
+                );
                 const childDelta = item.isManipulating
                   ? diffMinutes(item.node.startAt, item.startAt)
                   : parentDeltaMins;
@@ -1825,9 +1980,9 @@ export function TimelineCanvas({
                   <div key={`${item.node.id}-details`} className="nested-details-wrap">
                     {renderDetailsLane(
                       item.node,
-                      Math.max(0, item.left),
-                      item.width,
-                      childAbsLeft,
+                      nestedRelLeft,
+                      nestedWidth,
+                      nestedAbsLeft,
                       childDelta,
                       depth + 1
                     )}
@@ -1858,15 +2013,33 @@ export function TimelineCanvas({
   const activeDragGuides = useMemo(() => {
     if (!interaction || interaction.kind === 'create-node' || !interaction.moved) return null;
     return {
-      startLeftPx: (diffMinutes(originIso, interaction.currentStartAt) / 60) * pxPerHour,
-      endLeftPx: (diffMinutes(originIso, interaction.currentEndAt) / 60) * pxPerHour,
+      startLeftPx: msToX(parseLocalDateTime(interaction.currentStartAt).getTime()),
+      endLeftPx: msToX(parseLocalDateTime(interaction.currentEndAt).getTime()),
     };
-  }, [interaction, originIso, pxPerHour]);
+  }, [interaction, msToX]);
+
+  // Mini-scrubber geometry (±45d around now, expanding if camera is outside)
+  const scrubberInfo = useMemo(() => {
+    const viewSpanMs = (viewportWidth / pxPerHour) * 3600000;
+    const minWindowStart = nowMs - 45 * 86400000;
+    const maxWindowEnd = nowMs + 75 * 86400000;
+    const rangeStartMs = Math.min(minWindowStart, viewStartMs - 7 * 86400000);
+    const rangeEndMs = Math.max(maxWindowEnd, viewStartMs + viewSpanMs + 7 * 86400000);
+    const totalRangeMs = Math.max(1, rangeEndMs - rangeStartMs);
+
+    const thumbLeftPct = Math.max(0, Math.min(96, ((viewStartMs - rangeStartMs) / totalRangeMs) * 100));
+    const thumbWidthPct = Math.max(4, Math.min(100 - thumbLeftPct, (viewSpanMs / totalRangeMs) * 100));
+    const nowPct = Math.max(0, Math.min(100, ((nowMs - rangeStartMs) / totalRangeMs) * 100));
+    return { rangeStartMs, totalRangeMs, thumbLeftPct, thumbWidthPct, nowPct };
+  }, [nowMs, viewStartMs, viewportWidth, pxPerHour]);
+
+  const visMin = -12;
+  const visMax = viewportWidth + 12;
 
   return (
     <div className="timeline-shell">
       <div
-        ref={scrollContainerRef}
+        ref={containerRef}
         className={`timeline-scroll-area ${interaction ? 'is-dragging' : ''} ${compactMode ? 'is-compact' : ''}`}
         onMouseLeave={() => setHoverGhost(null)}
         onPointerCancel={() => {
@@ -1884,14 +2057,13 @@ export function TimelineCanvas({
           const inboxId = e.dataTransfer.getData('application/x-pulso-inbox-id');
           if (!inboxId) return;
           e.preventDefault();
-          const mins = snapMinutes(clientXToMinutesFromOrigin(e.clientX), pxPerHour);
-          onDropInboxAt(inboxId, addMinutes(originIso, mins));
+          const mins = snapMinutes(clientXToMinutesFromAnchor(e.clientX), pxPerHour);
+          onDropInboxAt(inboxId, addMinutes(snapAnchorIso, mins));
         }}
       >
         <div
           key={focusedTask?.id ?? 'root'}
           className={`timeline-surface ${focusedTask ? 'focus-enter' : ''}`}
-          style={{ width: `${totalWidth}px` }}
         >
           {/* Virtualized Precision Chronometer Ruler */}
           <div className="ruler-sticky">
@@ -1950,7 +2122,6 @@ export function TimelineCanvas({
                       <span className="ruler-day-full tabular-nums">{formatDayHeader(day.date)}</span>
                     )}
 
-                    {/* Cognitive Load 3px Heatmap Ribbon */}
                     {day.loadCount > 0 && (
                       <span
                         className={`ruler-heat-ribbon level-${day.loadLevel}`}
@@ -2003,6 +2174,7 @@ export function TimelineCanvas({
               const target = e.target as HTMLElement;
               if (
                 target.closest('.pure-task-bar') ||
+                target.closest('.future-leadin-runway') ||
                 target.closest('.milestone-diamond-wrap') ||
                 target.closest('.details-sub-lane') ||
                 target.closest('.section-zone-header')
@@ -2012,7 +2184,7 @@ export function TimelineCanvas({
               }
               const bodyRect = lanesBodyRef.current?.getBoundingClientRect();
               if (!bodyRect) return;
-              const mins = snapMinutes(clientXToMinutesFromOrigin(e.clientX), pxPerHour);
+              const mins = snapMinutes(clientXToMinutesFromAnchor(e.clientX), pxPerHour);
               const rawY = e.clientY - bodyRect.top;
               const yPx = Math.max(22, rawY - barHeight / 2);
               setHoverGhost((prev) => {
@@ -2037,6 +2209,7 @@ export function TimelineCanvas({
               const target = e.target as HTMLElement;
               if (
                 target.closest('.pure-task-bar') ||
+                target.closest('.future-leadin-runway') ||
                 target.closest('.milestone-diamond-wrap') ||
                 target.closest('.details-sub-lane') ||
                 target.closest('.section-zone-header') ||
@@ -2045,7 +2218,7 @@ export function TimelineCanvas({
                 return;
               }
               onClearSelection();
-              const mins = snapMinutes(clientXToMinutesFromOrigin(e.clientX), pxPerHour);
+              const mins = snapMinutes(clientXToMinutesFromAnchor(e.clientX), pxPerHour);
               setHoverGhost(null);
               setInteraction({
                 kind: 'create-node',
@@ -2054,32 +2227,25 @@ export function TimelineCanvas({
                 currentMinutes: mins + defaultCreateDurationMins,
                 startClientX: e.clientX,
                 startClientY: e.clientY,
-                startScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
+                startViewStartMs: cameraStateRef.current.viewStartMs,
                 lastClientX: e.clientX,
                 moved: false,
               });
             }}
           >
-            {/* Pure CSS Grid + Today Highlight + Routine Zones (clamped to visible window) */}
+            {/* Viewport-locked CSS Grid + Today Highlight + Routine Zones */}
             <div className="grid-backdrop" style={gridBackdropStyle} aria-hidden="true">
               {visibleRoutineBands.map((b) => (
                 <div
                   key={b.key}
                   className="grid-routine-band"
-                  style={{
-                    left: `${b.leftPx - visibleLeftPx}px`,
-                    width: `${b.widthPx}px`,
-                    background: b.color,
-                  }}
+                  style={{ left: `${b.leftPx}px`, width: `${b.widthPx}px`, background: b.color }}
                 />
               ))}
-              {todayColLeft + dayColWidth >= visibleLeftPx && todayColLeft <= visibleRightPx && (
+              {todayColLeft + dayColWidth >= visMin && todayColLeft <= visMax && (
                 <div
                   className="grid-today-wash"
-                  style={{
-                    left: `${todayColLeft - visibleLeftPx}px`,
-                    width: `${dayColWidth}px`,
-                  }}
+                  style={{ left: `${todayColLeft}px`, width: `${dayColWidth}px` }}
                 />
               )}
             </div>
@@ -2117,16 +2283,21 @@ export function TimelineCanvas({
 
             {/* SVG Dependency Curves Layer */}
             {hasAnyDependencies && (
-              <svg className="dependencies-svg-layer" width={totalWidth} height={Math.max(400, nodes.length * rowStep + 80)}>
+              <svg
+                className="dependencies-svg-layer"
+                width={viewportWidth}
+                height={Math.max(400, nodes.length * rowStep + 80)}
+              >
                 {nodes.map((n) =>
                   (n.dependsOn ?? []).map((depId) => {
                     const from = barLayoutMap.get(depId);
                     const to = barLayoutMap.get(n.id);
                     if (!from || !to) return null;
-                    const x1 = from.left + from.width;
+                    const x1 = msToX(parseLocalDateTime(from.endAt).getTime());
                     const y1 = 22 + from.rowIdx * rowStep + barHeight / 2;
-                    const x2 = to.left;
+                    const x2 = msToX(parseLocalDateTime(to.startAt).getTime());
                     const y2 = 22 + to.rowIdx * rowStep + barHeight / 2;
+                    if (Math.max(x1, x2) < -40 || Math.min(x1, x2) > viewportWidth + 40) return null;
                     const cx = (x1 + x2) / 2;
                     return (
                       <path
@@ -2144,21 +2315,25 @@ export function TimelineCanvas({
             )}
 
             {/* Hover Ghost */}
-            {hoverGhost?.kind === 'canvas' && !interaction && (
-              <div
-                className="hover-create-ghost"
-                style={{
-                  left: `${(hoverGhost.startMinutes / 60) * pxPerHour}px`,
-                  width: `${Math.max(84, (hoverGhost.durationMinutes / 60) * pxPerHour)}px`,
-                  top: `${hoverGhost.yPx}px`,
-                }}
-              >
-                <span>
-                  {focusedTask ? '+ Nova mini-tarefa' : '+ Nova linha'} ·{' '}
-                  {formatShortDateTime(addMinutes(originIso, hoverGhost.startMinutes))}
-                </span>
-              </div>
-            )}
+            {hoverGhost?.kind === 'canvas' && !interaction && (() => {
+              const ghostIso = addMinutes(snapAnchorIso, hoverGhost.startMinutes);
+              const ghostLeft = msToX(parseLocalDateTime(ghostIso).getTime());
+              return (
+                <div
+                  className="hover-create-ghost"
+                  style={{
+                    left: `${ghostLeft}px`,
+                    width: `${Math.max(84, (hoverGhost.durationMinutes / 60) * pxPerHour)}px`,
+                    top: `${hoverGhost.yPx}px`,
+                  }}
+                >
+                  <span>
+                    {focusedTask ? '+ Nova mini-tarefa' : '+ Nova linha'} ·{' '}
+                    {formatShortDateTime(ghostIso)}
+                  </span>
+                </div>
+              );
+            })()}
 
             {/* Drag Create Ghost */}
             {dragGhostSpan && dragGhostSpan.parentId === (focusedTask?.id ?? null) && (
@@ -2247,7 +2422,7 @@ export function TimelineCanvas({
                           ? getEffectiveEndAt(expandedEntry.node, horizonEndIso)
                           : undefined;
                         const expandedLeftPx = expandedStartAt
-                          ? (diffMinutes(originIso, expandedStartAt) / 60) * pxPerHour
+                          ? msToX(parseLocalDateTime(expandedStartAt).getTime())
                           : 0;
                         const expandedWidthPx =
                           expandedStartAt && expandedEndAt
@@ -2257,6 +2432,9 @@ export function TimelineCanvas({
                           expandedEdit && expandedEdit.kind === 'move-node'
                             ? diffMinutes(expandedEdit.origStartAt, expandedEdit.currentStartAt)
                             : 0;
+                        const subLaneLeft = Math.max(visMin, expandedLeftPx);
+                        const subLaneRight = Math.min(visMax, expandedLeftPx + expandedWidthPx);
+                        const showExpandedSubLane = Boolean(expandedEntry && subLaneRight > subLaneLeft);
 
                         return (
                           <div
@@ -2295,7 +2473,7 @@ export function TimelineCanvas({
                                   ? activeEdit.currentEndAt
                                   : getEffectiveEndAt(node, horizonEndIso);
 
-                                const leftPx = (diffMinutes(originIso, startAt) / 60) * pxPerHour;
+                                const leftPx = msToX(parseLocalDateTime(startAt).getTime());
                                 const rawWidthPx = (diffMinutes(startAt, endAt) / 60) * pxPerHour;
                                 const progress = getTaskProgress(node, nowAt);
                                 const overdue = isTaskOverdue(node, nowAt);
@@ -2312,8 +2490,6 @@ export function TimelineCanvas({
                                   ? Math.max(hasFutureLeadIn ? 14 : 8, Math.round(rawWidthPx))
                                   : Math.max(22, rawWidthPx);
 
-                                const visLeftBound = visibleStartHour * pxPerHour - 240;
-                                const visRightBound = visibleEndHour * pxPerHour + 240;
                                 const leadSpanPx = hasFutureLeadIn ? leftPx - nowLeftPx : 0;
                                 const hideExternalForLeadIn = hasFutureLeadIn && leadSpanPx >= 92;
                                 const showInternalTitle = widthPx >= 130;
@@ -2322,19 +2498,21 @@ export function TimelineCanvas({
                                 const itemMaxRight = node.isMilestone
                                   ? leftPx + 230
                                   : leftPx + widthPx + extReserve;
-                                if (!activeEdit && (itemMaxRight < visLeftBound || itemMinLeft > visRightBound)) {
+
+                                if (!activeEdit && (itemMaxRight < visMin - 160 || itemMinLeft > visMax + 160)) {
                                   return null;
                                 }
 
-                                const renderLeftPx =
-                                  !isMicroTick && widthPx > 3200
-                                    ? Math.max(leftPx, visLeftBound)
-                                    : leftPx;
-                                const renderRightPx =
-                                  !isMicroTick && widthPx > 3200
-                                    ? Math.min(leftPx + widthPx, visRightBound)
-                                    : leftPx + widthPx;
-                                const renderWidthPx = Math.max(hasFutureLeadIn && isMicroTick ? 14 : 8, renderRightPx - renderLeftPx);
+                                const renderLeftPx = !isMicroTick ? Math.max(visMin, leftPx) : leftPx;
+                                const renderRightPx = !isMicroTick
+                                  ? Math.min(visMax, leftPx + widthPx)
+                                  : leftPx + widthPx;
+                                const renderWidthPx = Math.max(
+                                  hasFutureLeadIn && isMicroTick ? 14 : 8,
+                                  renderRightPx - renderLeftPx
+                                );
+                                const barVisible = isMicroTick || renderRightPx > renderLeftPx;
+
                                 const nowRatio = getTaskNowRatio(node, nowAt, endAt);
                                 const continuousEval =
                                   node.kind === 'continuous'
@@ -2355,48 +2533,52 @@ export function TimelineCanvas({
                                   key: string;
                                   leftPx: number;
                                   widthPx: number;
+                                  texOffsetX: number;
                                   showSeam: boolean;
                                 }> = [];
-                                if (node.kind === 'continuous') {
-                                  const segments = getContinuousTimelineProgressSegments(
-                                    node,
-                                    nowAt,
-                                    startAt,
-                                    endAt,
-                                    numericPaceInfo?.perDay
-                                  );
-                                  for (let i = 0; i < segments.length; i++) {
-                                    const seg = segments[i];
-                                    const segAbsLeft =
-                                      (diffMinutes(originIso, seg.startIso) / 60) * pxPerHour;
-                                    const segAbsRight =
-                                      (diffMinutes(originIso, seg.endIso) / 60) * pxPerHour;
-                                    const clampedLeft = Math.max(renderLeftPx, segAbsLeft);
-                                    const clampedRight = Math.min(renderRightPx, segAbsRight);
+                                if (barVisible) {
+                                  if (node.kind === 'continuous') {
+                                    const segments = getContinuousTimelineProgressSegments(
+                                      node,
+                                      nowAt,
+                                      startAt,
+                                      endAt,
+                                      numericPaceInfo?.perDay
+                                    );
+                                    for (let i = 0; i < segments.length; i++) {
+                                      const seg = segments[i];
+                                      const segAbsLeft = msToX(parseLocalDateTime(seg.startIso).getTime());
+                                      const segAbsRight = msToX(parseLocalDateTime(seg.endIso).getTime());
+                                      const clampedLeft = Math.max(renderLeftPx, segAbsLeft);
+                                      const clampedRight = Math.min(renderRightPx, segAbsRight);
+                                      if (clampedRight > clampedLeft) {
+                                        progressFillBars.push({
+                                          key: `${seg.kind}-${i}`,
+                                          leftPx: clampedLeft - renderLeftPx,
+                                          widthPx: clampedRight - clampedLeft,
+                                          texOffsetX: leftPx - clampedLeft,
+                                          showSeam:
+                                            segAbsRight <= renderRightPx &&
+                                            segAbsRight < leftPx + widthPx - 1,
+                                        });
+                                      }
+                                    }
+                                  } else if (progress > 0) {
+                                    const absRight = leftPx + (Math.min(100, progress) / 100) * widthPx;
+                                    const clampedLeft = renderLeftPx;
+                                    const clampedRight = Math.min(renderRightPx, absRight);
                                     if (clampedRight > clampedLeft) {
                                       progressFillBars.push({
-                                        key: `${seg.kind}-${i}`,
+                                        key: 'deadline',
                                         leftPx: clampedLeft - renderLeftPx,
                                         widthPx: clampedRight - clampedLeft,
-                                        showSeam:
-                                          segAbsRight <= renderRightPx &&
-                                          segAbsRight < leftPx + widthPx - 1,
+                                        texOffsetX: leftPx - clampedLeft,
+                                        showSeam: progress < 100 && absRight <= renderRightPx,
                                       });
                                     }
                                   }
-                                } else if (progress > 0) {
-                                  const absRight = leftPx + (Math.min(100, progress) / 100) * widthPx;
-                                  const clampedLeft = renderLeftPx;
-                                  const clampedRight = Math.min(renderRightPx, absRight);
-                                  if (clampedRight > clampedLeft) {
-                                    progressFillBars.push({
-                                      key: 'deadline',
-                                      leftPx: clampedLeft - renderLeftPx,
-                                      widthPx: clampedRight - clampedLeft,
-                                      showSeam: progress < 100 && absRight <= renderRightPx,
-                                    });
-                                  }
                                 }
+
                                 const patternCss = getPatternBackgroundCss(node.pattern);
                                 const theme = COLOR_THEMES[node.color];
                                 const isExpanded = Boolean(node.expanded && node.mode === 'checklist');
@@ -2444,12 +2626,15 @@ export function TimelineCanvas({
                                   );
                                 }
 
-                                // Scheduled cycle pips along continuous bars
                                 const cycleDates =
-                                  node.kind === 'continuous' && pxPerHour >= 3.5
+                                  node.kind === 'continuous' && pxPerHour >= 3.5 && barVisible
                                     ? getScheduledDatesInRange(
-                                        startAt.slice(0, 10),
-                                        endAt.slice(0, 10),
+                                        new Date(Math.max(parseLocalDateTime(startAt).getTime(), visibleStartMs))
+                                          .toISOString()
+                                          .slice(0, 10),
+                                        new Date(Math.min(parseLocalDateTime(endAt).getTime(), visibleEndMs))
+                                          .toISOString()
+                                          .slice(0, 10),
                                         startAt,
                                         node.recurrence
                                       ).slice(0, 35)
@@ -2459,26 +2644,38 @@ export function TimelineCanvas({
 
                                 const showExtraMeta = widthPx >= 185;
                                 const leadRenderLeft = hasFutureLeadIn
-                                  ? Math.max(visLeftBound, nowLeftPx)
+                                  ? Math.max(visMin, nowLeftPx)
                                   : 0;
                                 const leadRenderRight = hasFutureLeadIn
-                                  ? Math.min(visRightBound, leftPx)
+                                  ? Math.min(visMax, leftPx)
                                   : 0;
                                 const leadRenderWidth = Math.max(0, leadRenderRight - leadRenderLeft);
                                 const isHovered = hoveredNodeId === node.id;
 
+                                const isClippedHoriz =
+                                  !isMicroTick &&
+                                  (renderLeftPx > leftPx + 0.5 || renderRightPx < leftPx + widthPx - 0.5);
+                                const stickyInnerPadLeft =
+                                  renderLeftPx < 0 ? Math.max(6, Math.round(-renderLeftPx + 10)) : undefined;
+                                const leadStickyPadLeft =
+                                  leadRenderLeft < 0 ? Math.max(12, Math.round(-leadRenderLeft + 12)) : undefined;
+                                const hatchOffsetX = Number(
+                                  ((nowLeftPx - leadRenderLeft) % HATCH_PATTERN_PERIOD_PX).toFixed(2)
+                                );
+
                                 const origLeftPx =
                                   activeEdit && activeEdit.moved
-                                    ? (diffMinutes(originIso, activeEdit.origStartAt) / 60) * pxPerHour
+                                    ? Math.max(visMin, msToX(parseLocalDateTime(activeEdit.origStartAt).getTime()))
                                     : 0;
-                                const origRawW =
+                                const origRightPx =
                                   activeEdit && activeEdit.moved
-                                    ? (diffMinutes(activeEdit.origStartAt, activeEdit.origEndAt) / 60) * pxPerHour
+                                    ? Math.min(visMax, msToX(parseLocalDateTime(activeEdit.origEndAt).getTime()))
                                     : 0;
                                 const origWidthPx =
                                   activeEdit && activeEdit.moved
-                                    ? Math.max(8, Math.min(3200, origRawW))
+                                    ? Math.max(8, origRightPx - origLeftPx)
                                     : 0;
+
                                 const numericSmart =
                                   node.mode === 'numeric'
                                     ? getSmartNumericSteps(
@@ -2496,7 +2693,7 @@ export function TimelineCanvas({
 
                                 return (
                                   <div key={node.id} style={{ display: 'contents' }}>
-                                    {activeEdit && activeEdit.moved && (
+                                    {activeEdit && activeEdit.moved && origRightPx > origLeftPx && (
                                       <div
                                         className="bar-drag-origin-ghost"
                                         style={{ left: `${origLeftPx}px`, width: `${origWidthPx}px` }}
@@ -2515,6 +2712,7 @@ export function TimelineCanvas({
                                         style={{
                                           left: `${leadRenderLeft}px`,
                                           width: `${leadRenderWidth}px`,
+                                          backgroundPosition: `${hatchOffsetX}px 0, 0 0`,
                                         }}
                                         onPointerEnter={() => setHoveredNodeId(node.id)}
                                         onPointerLeave={() =>
@@ -2548,7 +2746,7 @@ export function TimelineCanvas({
                                             parentId: null,
                                             startClientX: e.clientX,
                                             startClientY: e.clientY,
-                                            startScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
+                                            startViewStartMs: cameraStateRef.current.viewStartMs,
                                             lastClientX: e.clientX,
                                             origStartAt: node.startAt,
                                             origEndAt: node.endAt,
@@ -2592,7 +2790,14 @@ export function TimelineCanvas({
                                         {leadRenderLeft <= nowLeftPx + 1 && (
                                           <span className="future-leadin-anchor" aria-hidden="true" />
                                         )}
-                                        <div className="future-leadin-sticky">
+                                        <div
+                                          className="future-leadin-sticky"
+                                          style={
+                                            leadStickyPadLeft !== undefined
+                                              ? { paddingLeft: `${leadStickyPadLeft}px` }
+                                              : undefined
+                                          }
+                                        >
                                           {!showInternalTitle && hideExternalForLeadIn ? (
                                             <>
                                               <span className="future-leadin-title">{node.title}</span>
@@ -2610,417 +2815,431 @@ export function TimelineCanvas({
                                       </div>
                                     )}
 
-                                    <div
-                                      role="button"
-                                      tabIndex={0}
-                                      aria-label={node.title}
-                                      className={`pure-task-bar kind-${node.kind} ${
-                                        isMicroTick ? 'is-micro-tick' : ''
-                                      } ${hasFutureLeadIn ? 'has-future-leadin' : ''} ${
-                                        isHovered ? 'is-hovered' : ''
-                                      } ${
-                                        activeEdit ? 'is-manipulating' : ''
-                                      } ${isHolding ? 'is-holding' : ''} ${
-                                        overdue ? 'is-overdue' : ''
-                                      } ${isPulsing ? 'is-pulsing' : ''} ${
-                                        isHighlighted ? 'is-highlighted' : ''
-                                      } ${isSelected ? 'is-selected' : ''} ${
-                                        hasConflict ? 'has-conflict' : ''
-                                      }`}
-                                      style={{
-                                        left: `${renderLeftPx}px`,
-                                        width: `${renderWidthPx}px`,
-                                        background: gradientBg,
-                                        borderColor: overdue
-                                          ? 'rgba(255, 69, 58, 0.72)'
-                                          : isPulsing
-                                          ? 'rgba(255, 255, 255, 0.78)'
-                                          : `rgba(${theme.highlightRgb.join(',')}, ${
-                                              hasFutureLeadIn && isMicroTick ? 0.65 : 0.28
-                                            })`,
-                                        ...(overdue
-                                          ? {
-                                              boxShadow:
-                                                '0 0 0 1px rgba(255, 69, 58, 0.35), 0 6px 20px rgba(255, 69, 58, 0.18)',
-                                            }
-                                          : {}),
-                                      }}
-                                      onPointerEnter={() => setHoveredNodeId(node.id)}
-                                      onPointerLeave={() =>
-                                        setHoveredNodeId((prev) => (prev === node.id ? null : prev))
-                                      }
-                                      onDoubleClick={(e) => {
-                                        const target = e.target as HTMLElement;
-                                        if (
-                                          target.closest('.bar-expand-btn') ||
-                                          target.closest('.bar-leaf-check') ||
-                                          target.closest('.bar-reorder-grip') ||
-                                          target.closest('.cycle-pip-btn') ||
-                                          target.closest('.bar-cycle-today-btn') ||
-                                          target.closest('.bar-numeric-quick-add') ||
-                                          target.closest('.bar-edge-handle')
-                                        ) {
-                                          return;
+                                    {barVisible && (
+                                      <div
+                                        role="button"
+                                        tabIndex={0}
+                                        aria-label={node.title}
+                                        className={`pure-task-bar kind-${node.kind} ${
+                                          isMicroTick ? 'is-micro-tick' : ''
+                                        } ${hasFutureLeadIn ? 'has-future-leadin' : ''} ${
+                                          isHovered ? 'is-hovered' : ''
+                                        } ${
+                                          activeEdit ? 'is-manipulating' : ''
+                                        } ${isHolding ? 'is-holding' : ''} ${
+                                          overdue ? 'is-overdue' : ''
+                                        } ${isPulsing ? 'is-pulsing' : ''} ${
+                                          isHighlighted ? 'is-highlighted' : ''
+                                        } ${isSelected ? 'is-selected' : ''} ${
+                                          hasConflict ? 'has-conflict' : ''
+                                        }`}
+                                        style={{
+                                          left: `${renderLeftPx}px`,
+                                          width: `${renderWidthPx}px`,
+                                          backgroundImage: gradientBg,
+                                          backgroundRepeat: 'no-repeat',
+                                          ...(isClippedHoriz
+                                            ? {
+                                                backgroundSize: `${Math.max(renderWidthPx, widthPx)}px 100%`,
+                                                backgroundPosition: `${(leftPx - renderLeftPx).toFixed(2)}px 0`,
+                                              }
+                                            : {}),
+                                          borderColor: overdue
+                                            ? 'rgba(255, 69, 58, 0.72)'
+                                            : isPulsing
+                                            ? 'rgba(255, 255, 255, 0.78)'
+                                            : `rgba(${theme.highlightRgb.join(',')}, ${
+                                                hasFutureLeadIn && isMicroTick ? 0.65 : 0.28
+                                              })`,
+                                          ...(overdue
+                                            ? {
+                                                boxShadow:
+                                                  '0 0 0 1px rgba(255, 69, 58, 0.35), 0 6px 20px rgba(255, 69, 58, 0.18)',
+                                              }
+                                            : {}),
+                                        }}
+                                        onPointerEnter={() => setHoveredNodeId(node.id)}
+                                        onPointerLeave={() =>
+                                          setHoveredNodeId((prev) => (prev === node.id ? null : prev))
                                         }
-                                        e.stopPropagation();
-                                        onFocusTask(node.id);
-                                      }}
-                                      onContextMenu={(e) => {
-                                        e.preventDefault();
-                                        e.stopPropagation();
-                                        onOpenContextMenu(node.id, e.clientX, e.clientY);
-                                      }}
-                                      onDragOver={(e) => {
-                                        if (verticalDragId && verticalDragId !== node.id) {
+                                        onDoubleClick={(e) => {
+                                          const target = e.target as HTMLElement;
+                                          if (
+                                            target.closest('.bar-expand-btn') ||
+                                            target.closest('.bar-leaf-check') ||
+                                            target.closest('.bar-reorder-grip') ||
+                                            target.closest('.cycle-pip-btn') ||
+                                            target.closest('.bar-cycle-today-btn') ||
+                                            target.closest('.bar-numeric-quick-add') ||
+                                            target.closest('.bar-edge-handle')
+                                          ) {
+                                            return;
+                                          }
+                                          e.stopPropagation();
+                                          onFocusTask(node.id);
+                                        }}
+                                        onContextMenu={(e) => {
                                           e.preventDefault();
-                                          setVerticalDropTargetId(node.id);
-                                        }
-                                      }}
-                                      onDrop={(e) => {
-                                        if (verticalDragId && verticalDragId !== node.id) {
-                                          e.preventDefault();
-                                          onReorderNodes(verticalDragId, node.id);
-                                          setVerticalDragId(null);
-                                          setVerticalDropTargetId(null);
-                                        }
-                                      }}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter' || e.key === ' ') {
-                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          onOpenContextMenu(node.id, e.clientX, e.clientY);
+                                        }}
+                                        onDragOver={(e) => {
+                                          if (verticalDragId && verticalDragId !== node.id) {
+                                            e.preventDefault();
+                                            setVerticalDropTargetId(node.id);
+                                          }
+                                        }}
+                                        onDrop={(e) => {
+                                          if (verticalDragId && verticalDragId !== node.id) {
+                                            e.preventDefault();
+                                            onReorderNodes(verticalDragId, node.id);
+                                            setVerticalDragId(null);
+                                            setVerticalDropTargetId(null);
+                                          }
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            const domRect = e.currentTarget.getBoundingClientRect();
+                                            onOpenNode(node.id, {
+                                              left: domRect.left,
+                                              right: domRect.right,
+                                              top: domRect.top,
+                                              bottom: domRect.bottom,
+                                              clickX: domRect.left + 80,
+                                            });
+                                          }
+                                        }}
+                                        onPointerDown={(e) => {
+                                          if (e.button !== 0) return;
+                                          const target = e.target as HTMLElement;
+                                          if (
+                                            target.closest('.bar-expand-btn') ||
+                                            target.closest('.bar-leaf-check') ||
+                                            target.closest('.bar-reorder-grip') ||
+                                            target.closest('.cycle-pip-btn') ||
+                                            target.closest('.bar-cycle-today-btn') ||
+                                            target.closest('.bar-numeric-quick-add')
+                                          ) {
+                                            return;
+                                          }
+                                          if (e.pointerType === 'touch') {
+                                            touchTapRef.current = {
+                                              x: e.clientX,
+                                              y: e.clientY,
+                                              nodeId: node.id,
+                                            };
+                                            holdFiredRef.current = false;
+                                            startHoldTimers(node.id);
+                                            return;
+                                          }
+                                          e.stopPropagation();
+                                          const edge = target.dataset.edge;
+                                          const kind =
+                                            edge === 'start'
+                                              ? 'resize-start'
+                                              : edge === 'end'
+                                              ? 'resize-end'
+                                              : 'move-node';
+                                          setInteraction({
+                                            kind,
+                                            nodeId: node.id,
+                                            parentId: focusedTask?.id ?? null,
+                                            startClientX: e.clientX,
+                                            startClientY: e.clientY,
+                                            startViewStartMs: cameraStateRef.current.viewStartMs,
+                                            lastClientX: e.clientX,
+                                            origStartAt: node.startAt,
+                                            origEndAt: node.endAt,
+                                            currentStartAt: node.startAt,
+                                            currentEndAt: node.endAt,
+                                            moved: false,
+                                            targetEl: e.currentTarget,
+                                          });
+                                        }}
+                                        onClick={(e) => {
+                                          if (Date.now() - pinchLastEndAtRef.current < 200) {
+                                            touchTapRef.current = null;
+                                            return;
+                                          }
+                                          if (!touchTapRef.current || touchTapRef.current.nodeId !== node.id) {
+                                            return;
+                                          }
+                                          const start = touchTapRef.current;
+                                          touchTapRef.current = null;
+                                          clearHoldTimers();
+                                          if (holdFiredRef.current) {
+                                            holdFiredRef.current = false;
+                                            return;
+                                          }
+                                          if (
+                                            Math.abs(e.clientX - start.x) > 10 ||
+                                            Math.abs(e.clientY - start.y) > 10
+                                          ) {
+                                            return;
+                                          }
                                           const domRect = e.currentTarget.getBoundingClientRect();
                                           onOpenNode(node.id, {
                                             left: domRect.left,
                                             right: domRect.right,
                                             top: domRect.top,
                                             bottom: domRect.bottom,
-                                            clickX: domRect.left + 80,
+                                            clickX: e.clientX || domRect.left + 80,
                                           });
-                                        }
-                                      }}
-                                      onPointerDown={(e) => {
-                                        if (e.button !== 0) return;
-                                        const target = e.target as HTMLElement;
-                                        if (
-                                          target.closest('.bar-expand-btn') ||
-                                          target.closest('.bar-leaf-check') ||
-                                          target.closest('.bar-reorder-grip') ||
-                                          target.closest('.cycle-pip-btn') ||
-                                          target.closest('.bar-cycle-today-btn') ||
-                                          target.closest('.bar-numeric-quick-add')
-                                        ) {
-                                          return;
-                                        }
-                                        if (e.pointerType === 'touch') {
-                                          touchTapRef.current = {
-                                            x: e.clientX,
-                                            y: e.clientY,
-                                            nodeId: node.id,
-                                          };
-                                          holdFiredRef.current = false;
-                                          startHoldTimers(node.id);
-                                          return;
-                                        }
-                                        e.stopPropagation();
-                                        const edge = target.dataset.edge;
-                                        const kind =
-                                          edge === 'start'
-                                            ? 'resize-start'
-                                            : edge === 'end'
-                                            ? 'resize-end'
-                                            : 'move-node';
-                                        setInteraction({
-                                          kind,
-                                          nodeId: node.id,
-                                          parentId: focusedTask?.id ?? null,
-                                          startClientX: e.clientX,
-                                          startClientY: e.clientY,
-                                          startScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
-                                          lastClientX: e.clientX,
-                                          origStartAt: node.startAt,
-                                          origEndAt: node.endAt,
-                                          currentStartAt: node.startAt,
-                                          currentEndAt: node.endAt,
-                                          moved: false,
-                                          targetEl: e.currentTarget,
-                                        });
-                                      }}
-                                      onClick={(e) => {
-                                        if (Date.now() - pinchLastEndAtRef.current < 200) {
-                                          touchTapRef.current = null;
-                                          return;
-                                        }
-                                        if (!touchTapRef.current || touchTapRef.current.nodeId !== node.id) {
-                                          return;
-                                        }
-                                        const start = touchTapRef.current;
-                                        touchTapRef.current = null;
-                                        clearHoldTimers();
-                                        if (holdFiredRef.current) {
-                                          holdFiredRef.current = false;
-                                          return;
-                                        }
-                                        if (
-                                          Math.abs(e.clientX - start.x) > 10 ||
-                                          Math.abs(e.clientY - start.y) > 10
-                                        ) {
-                                          return;
-                                        }
-                                        const domRect = e.currentTarget.getBoundingClientRect();
-                                        onOpenNode(node.id, {
-                                          left: domRect.left,
-                                          right: domRect.right,
-                                          top: domRect.top,
-                                          bottom: domRect.bottom,
-                                          clickX: e.clientX || domRect.left + 80,
-                                        });
-                                      }}
-                                    >
-                                      {/* Progress Fill */}
-                                      {progressFillBars.map((fill) => (
-                                        <div
-                                          key={fill.key}
-                                          className={`bar-pattern-fill ${
-                                            node.pattern === 'solid' ? 'is-solid' : ''
-                                          } has-progress`}
-                                          style={{
-                                            left: `${fill.leftPx}px`,
-                                            width: `${fill.widthPx}px`,
-                                          }}
-                                        >
-                                          {node.pattern !== 'solid' && (
-                                            <div
-                                              className="bar-pattern-texture"
-                                              style={{
-                                                backgroundImage: patternCss.backgroundImage,
-                                                backgroundSize: patternCss.backgroundSize,
-                                              }}
-                                            />
-                                          )}
-                                          {fill.showSeam && <div className="bar-progress-seam" />}
-                                        </div>
-                                      ))}
-
-                                      {/* Distinct Kind End-Marker: Deadline Cap vs Continuous Open Fade */}
-                                      {node.kind === 'deadline' ? (
-                                        <div
-                                          className="bar-deadline-cap"
-                                          style={{ backgroundColor: theme.swatch }}
-                                          title="Prazo Único"
-                                        />
-                                      ) : (
-                                        <div className="bar-continuous-tail" title="Contínua / Recorrente" />
-                                      )}
-
-                                      {/* Continuous Daily Cycle Pips along bottom edge */}
-                                      {cycleDates.length > 0 && (
-                                        <div className="bar-cycle-pips">
-                                          {cycleDates.map((dIso) => {
-                                            const pipLeft =
-                                              ((parseLocalDateTime(`${dIso}T12:00`).getTime() -
-                                                parseLocalDateTime(startAt).getTime()) /
-                                                3600000) *
-                                                pxPerHour -
-                                              (renderLeftPx - leftPx);
-                                            if (pipLeft < 8 || pipLeft > renderWidthPx - 12) return null;
-                                            const isPipDone = completedSet.has(dIso);
-                                            const isPipRest = restSet.has(dIso);
-                                            const isTodayPip = dIso === toLocalISODate(nowDate);
-                                            return (
-                                              <button
-                                                key={dIso}
-                                                type="button"
-                                                className={`cycle-pip-btn ${isPipDone ? 'done' : ''} ${
-                                                  isPipRest ? 'rest' : ''
-                                                } ${isTodayPip ? 'today' : ''}`}
-                                                style={{ left: `${pipLeft}px` }}
-                                                title={`${dIso} · ${
-                                                  isPipDone ? 'Concluído (clique p/ desmarcar)' : 'Check-in neste dia'
-                                                }`}
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  onUpdateNode(toggleCycleCheckin(node, dIso));
-                                                }}
-                                              />
-                                            );
-                                          })}
-                                        </div>
-                                      )}
-
-                                      {isHolding && <div className="hold-progress-bar" />}
-
-                                      <div className="bar-sticky-inner">
-                                        {!isMicroTick && (
-                                          <span
-                                            className="bar-reorder-grip"
-                                          draggable
-                                          onDragStart={(e) => {
-                                            e.stopPropagation();
-                                            setVerticalDragId(node.id);
-                                            e.dataTransfer.effectAllowed = 'move';
-                                            e.dataTransfer.setData('text/plain', node.id);
-                                          }}
-                                          onDragEnd={() => {
-                                            setVerticalDragId(null);
-                                            setVerticalDropTargetId(null);
-                                          }}
-                                          title="Arrastar verticalmente para reordenar raia"
-                                        >
-                                          <GripVertical size={11} />
-                                        </span>
-                                        )}
-
-                                        {node.mode === 'checklist' && showInternalTitle && (
-                                          <button
-                                            type="button"
-                                            className={`bar-expand-btn ${isExpanded ? 'expanded' : ''}`}
-                                            aria-label={isExpanded ? `Recolher ${node.title}` : `Expandir ${node.title}`}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              onToggleExpand(node.id);
+                                        }}
+                                      >
+                                        {/* Progress Fill */}
+                                        {progressFillBars.map((fill) => (
+                                          <div
+                                            key={fill.key}
+                                            className={`bar-pattern-fill ${
+                                              node.pattern === 'solid' ? 'is-solid' : ''
+                                            } has-progress`}
+                                            style={{
+                                              left: `${fill.leftPx}px`,
+                                              width: `${fill.widthPx}px`,
                                             }}
                                           >
-                                            <ChevronRight size={13} />
-                                          </button>
+                                            {node.pattern !== 'solid' && (
+                                              <div
+                                                className="bar-pattern-texture"
+                                                style={{
+                                                  backgroundImage: patternCss.backgroundImage,
+                                                  backgroundSize: patternCss.backgroundSize,
+                                                  backgroundPosition: `${fill.texOffsetX.toFixed(2)}px 0`,
+                                                }}
+                                              />
+                                            )}
+                                            {fill.showSeam && <div className="bar-progress-seam" />}
+                                          </div>
+                                        ))}
+
+                                        {/* Distinct Kind End-Marker: Deadline Cap vs Continuous Open Fade */}
+                                        {node.kind === 'deadline' ? (
+                                          <div
+                                            className="bar-deadline-cap"
+                                            style={{ backgroundColor: theme.swatch }}
+                                            title="Prazo Único"
+                                          />
+                                        ) : (
+                                          <div className="bar-continuous-tail" title="Contínua / Recorrente" />
                                         )}
 
-                                        {node.kind === 'deadline' &&
-                                          node.children.length === 0 &&
-                                          node.mode === 'checklist' && (
+                                        {/* Continuous Daily Cycle Pips along bottom edge */}
+                                        {cycleDates.length > 0 && (
+                                          <div className="bar-cycle-pips">
+                                            {cycleDates.map((dIso) => {
+                                              const pipLeft =
+                                                msToX(parseLocalDateTime(`${dIso}T12:00`).getTime()) -
+                                                renderLeftPx;
+                                              if (pipLeft < 8 || pipLeft > renderWidthPx - 12) return null;
+                                              const isPipDone = completedSet.has(dIso);
+                                              const isPipRest = restSet.has(dIso);
+                                              const isTodayPip = dIso === toLocalISODate(nowDate);
+                                              return (
+                                                <button
+                                                  key={dIso}
+                                                  type="button"
+                                                  className={`cycle-pip-btn ${isPipDone ? 'done' : ''} ${
+                                                    isPipRest ? 'rest' : ''
+                                                  } ${isTodayPip ? 'today' : ''}`}
+                                                  style={{ left: `${pipLeft}px` }}
+                                                  title={`${dIso} · ${
+                                                    isPipDone ? 'Concluído (clique p/ desmarcar)' : 'Check-in neste dia'
+                                                  }`}
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    onUpdateNode(toggleCycleCheckin(node, dIso));
+                                                  }}
+                                                />
+                                              );
+                                            })}
+                                          </div>
+                                        )}
+
+                                        {isHolding && <div className="hold-progress-bar" />}
+
+                                        <div
+                                          className="bar-sticky-inner"
+                                          style={
+                                            stickyInnerPadLeft !== undefined
+                                              ? { paddingLeft: `${stickyInnerPadLeft}px` }
+                                              : undefined
+                                          }
+                                        >
+                                          {!isMicroTick && (
+                                            <span
+                                              className="bar-reorder-grip"
+                                              draggable
+                                              onDragStart={(e) => {
+                                                e.stopPropagation();
+                                                setVerticalDragId(node.id);
+                                                e.dataTransfer.effectAllowed = 'move';
+                                                e.dataTransfer.setData('text/plain', node.id);
+                                              }}
+                                              onDragEnd={() => {
+                                                setVerticalDragId(null);
+                                                setVerticalDropTargetId(null);
+                                              }}
+                                              title="Arrastar verticalmente para reordenar raia"
+                                            >
+                                              <GripVertical size={11} />
+                                            </span>
+                                          )}
+
+                                          {node.mode === 'checklist' && showInternalTitle && (
                                             <button
                                               type="button"
-                                              className={`bar-leaf-check ${node.done ? 'checked' : ''}`}
-                                              style={
-                                                node.done
-                                                  ? { backgroundColor: theme.swatch, borderColor: theme.swatch }
-                                                  : undefined
-                                              }
-                                              aria-label={
-                                                node.done ? `Desmarcar ${node.title}` : `Concluir ${node.title}`
-                                              }
+                                              className={`bar-expand-btn ${isExpanded ? 'expanded' : ''}`}
+                                              aria-label={isExpanded ? `Recolher ${node.title}` : `Expandir ${node.title}`}
                                               onClick={(e) => {
                                                 e.stopPropagation();
-                                                onToggleDone(node.id);
+                                                onToggleExpand(node.id);
                                               }}
                                             >
-                                              {node.done && <Check size={11} />}
+                                              <ChevronRight size={13} />
                                             </button>
                                           )}
 
-                                        {node.pinned && showInternalTitle && (
-                                          <Pin size={11} style={{ color: 'rgba(255,255,255,0.75)', flexShrink: 0 }} />
-                                        )}
+                                          {node.kind === 'deadline' &&
+                                            node.children.length === 0 &&
+                                            node.mode === 'checklist' && (
+                                              <button
+                                                type="button"
+                                                className={`bar-leaf-check ${node.done ? 'checked' : ''}`}
+                                                style={
+                                                  node.done
+                                                    ? { backgroundColor: theme.swatch, borderColor: theme.swatch }
+                                                    : undefined
+                                                }
+                                                aria-label={
+                                                  node.done ? `Desmarcar ${node.title}` : `Concluir ${node.title}`
+                                                }
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  onToggleDone(node.id);
+                                                }}
+                                              >
+                                                {node.done && <Check size={11} />}
+                                              </button>
+                                            )}
 
-                                        {showInternalTitle && (
-                                          <span className="bar-pure-title">{node.title}</span>
-                                        )}
+                                          {node.pinned && showInternalTitle && (
+                                            <Pin size={11} style={{ color: 'rgba(255,255,255,0.75)', flexShrink: 0 }} />
+                                          )}
 
-                                        {node.kind === 'continuous' && node.dailyTime && showExtraMeta && (
-                                          <span className="bar-daily-time-chip tabular-nums">
-                                            {node.dailyEndTime
-                                              ? `${node.dailyTime}–${node.dailyEndTime}`
-                                              : node.dailyTime}
-                                          </span>
-                                        )}
+                                          {showInternalTitle && (
+                                            <span className="bar-pure-title">{node.title}</span>
+                                          )}
 
-                                        {node.kind === 'continuous' && node.indefinite && showExtraMeta && (
-                                          <span
-                                            className="bar-infinite-chip"
-                                            title="Repete continuamente sem data final"
-                                          >
-                                            ∞
-                                          </span>
-                                        )}
-
-                                        {node.kind === 'continuous' && showExtraMeta && cycleUrgency && (
-                                          cycleUrgency.state === 'pending_today' || cycleUrgency.state === 'done_today' ? (
-                                            <button
-                                              type="button"
-                                              className={`bar-cycle-today-btn ${cycleUrgency.state === 'done_today' ? 'done' : ''}`}
-                                              title={cycleUrgency.label}
-                                              onPointerDown={(e) => e.stopPropagation()}
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                onUpdateNode(toggleCycleCheckin(node, nowAt));
-                                              }}
-                                            >
-                                              <Check size={10} />
-                                              <span>{cycleUrgency.state === 'done_today' ? 'Feito hoje' : 'Hoje'}</span>
-                                            </button>
-                                          ) : (
-                                            <span className="bar-cycle-muted-chip" title={cycleUrgency.label}>
-                                              {cycleUrgency.state === 'rest_today'
-                                                ? 'Folga hoje'
-                                                : cycleUrgency.nextCycleLabel
-                                                ? `Próx: ${cycleUrgency.nextCycleLabel}`
-                                                : 'Pausa'}
+                                          {node.kind === 'continuous' && node.dailyTime && showExtraMeta && (
+                                            <span className="bar-daily-time-chip tabular-nums">
+                                              {node.dailyEndTime
+                                                ? `${node.dailyTime}–${node.dailyEndTime}`
+                                                : node.dailyTime}
                                             </span>
-                                          )
-                                        )}
+                                          )}
 
-                                        {numericPaceText && (
-                                          <span className="bar-numeric-chip tabular-nums">{numericPaceText}</span>
-                                        )}
-
-                                        {node.mode === 'numeric' && showExtraMeta && numericSmart && (
-                                          (numericPaceInfo?.remaining ?? 0) > 0 ? (
-                                            <button
-                                              type="button"
-                                              className="bar-numeric-quick-add tabular-nums"
-                                              title={`Registrar +${formatNumericValue(numericSmart.dailyStep, node.unit)}`}
-                                              onPointerDown={(e) => e.stopPropagation()}
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                const delta = numericSmart.dailyStep;
-                                                const nextVal = Math.max(0, (node.currentValue ?? 0) + delta);
-                                                const nextLogs = [
-                                                  {
-                                                    id: `nl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-                                                    date: nowAt,
-                                                    delta,
-                                                  },
-                                                  ...(node.numericLogs ?? []),
-                                                ].slice(0, 20);
-                                                onUpdateNode({
-                                                  ...node,
-                                                  currentValue: nextVal,
-                                                  numericLogs: nextLogs,
-                                                });
-                                              }}
+                                          {node.kind === 'continuous' && node.indefinite && showExtraMeta && (
+                                            <span
+                                              className="bar-infinite-chip"
+                                              title="Repete continuamente sem data final"
                                             >
-                                              +{numericSmart.dailyStep}
-                                            </button>
-                                          ) : (
-                                            <span className="bar-numeric-done-badge" title="Meta concluída">
-                                              ✓
+                                              ∞
                                             </span>
-                                          )
-                                        )}
+                                          )}
 
-                                        {showExtraMeta && node.energy === 'high' && (
-                                          <span className="bar-energy-badge high" title="Energia profunda">
-                                            <Zap size={10} />
-                                          </span>
-                                        )}
-                                        {showExtraMeta && node.energy === 'low' && (
-                                          <span className="bar-energy-badge low" title="Energia leve">
-                                            <Feather size={10} />
-                                          </span>
-                                        )}
+                                          {node.kind === 'continuous' && showExtraMeta && cycleUrgency && (
+                                            cycleUrgency.state === 'pending_today' || cycleUrgency.state === 'done_today' ? (
+                                              <button
+                                                type="button"
+                                                className={`bar-cycle-today-btn ${cycleUrgency.state === 'done_today' ? 'done' : ''}`}
+                                                title={cycleUrgency.label}
+                                                onPointerDown={(e) => e.stopPropagation()}
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  onUpdateNode(toggleCycleCheckin(node, nowAt));
+                                                }}
+                                              >
+                                                <Check size={10} />
+                                                <span>{cycleUrgency.state === 'done_today' ? 'Feito hoje' : 'Hoje'}</span>
+                                              </button>
+                                            ) : (
+                                              <span className="bar-cycle-muted-chip" title={cycleUrgency.label}>
+                                                {cycleUrgency.state === 'rest_today'
+                                                  ? 'Folga hoje'
+                                                  : cycleUrgency.nextCycleLabel
+                                                  ? `Próx: ${cycleUrgency.nextCycleLabel}`
+                                                  : 'Pausa'}
+                                              </span>
+                                            )
+                                          )}
 
-                                        {hasConflict && (
-                                          <span className="bar-conflict-badge" title="Conflito de horário">
-                                            !
-                                          </span>
-                                        )}
+                                          {numericPaceText && (
+                                            <span className="bar-numeric-chip tabular-nums">{numericPaceText}</span>
+                                          )}
 
-                                        {isPulsing && <span className="bar-pulsing-dot" title="Em foco no Modo Pulso" />}
+                                          {node.mode === 'numeric' && showExtraMeta && numericSmart && (
+                                            (numericPaceInfo?.remaining ?? 0) > 0 ? (
+                                              <button
+                                                type="button"
+                                                className="bar-numeric-quick-add tabular-nums"
+                                                title={`Registrar +${formatNumericValue(numericSmart.dailyStep, node.unit)}`}
+                                                onPointerDown={(e) => e.stopPropagation()}
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  const delta = numericSmart.dailyStep;
+                                                  const nextVal = Math.max(0, (node.currentValue ?? 0) + delta);
+                                                  const nextLogs = [
+                                                    {
+                                                      id: `nl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                                                      date: nowAt,
+                                                      delta,
+                                                    },
+                                                    ...(node.numericLogs ?? []),
+                                                  ].slice(0, 20);
+                                                  onUpdateNode({
+                                                    ...node,
+                                                    currentValue: nextVal,
+                                                    numericLogs: nextLogs,
+                                                  });
+                                                }}
+                                              >
+                                                +{numericSmart.dailyStep}
+                                              </button>
+                                            ) : (
+                                              <span className="bar-numeric-done-badge" title="Meta concluída">
+                                                ✓
+                                              </span>
+                                            )
+                                          )}
+
+                                          {showExtraMeta && node.energy === 'high' && (
+                                            <span className="bar-energy-badge high" title="Energia profunda">
+                                              <Zap size={10} />
+                                            </span>
+                                          )}
+                                          {showExtraMeta && node.energy === 'low' && (
+                                            <span className="bar-energy-badge low" title="Energia leve">
+                                              <Feather size={10} />
+                                            </span>
+                                          )}
+
+                                          {hasConflict && (
+                                            <span className="bar-conflict-badge" title="Conflito de horário">
+                                              !
+                                            </span>
+                                          )}
+
+                                          {isPulsing && <span className="bar-pulsing-dot" title="Em foco no Modo Pulso" />}
+                                        </div>
+
+                                        <div className="bar-edge-handle left" data-edge="start" />
+                                        {!(node.kind === 'continuous' && node.indefinite) && (
+                                          <div className="bar-edge-handle right" data-edge="end" />
+                                        )}
                                       </div>
-
-                                      <div className="bar-edge-handle left" data-edge="start" />
-                                      {!(node.kind === 'continuous' && node.indefinite) && (
-                                        <div className="bar-edge-handle right" data-edge="end" />
-                                      )}
-                                    </div>
+                                    )}
 
                                     {!showInternalTitle && !hideExternalForLeadIn && (
                                       <button
@@ -3050,10 +3269,10 @@ export function TimelineCanvas({
                                           setInteraction({
                                             kind: 'move-node',
                                             nodeId: node.id,
-                                            parentId: null,
+                                            parentId: focusedTask?.id ?? null,
                                             startClientX: e.clientX,
                                             startClientY: e.clientY,
-                                            startScrollLeft: scrollContainerRef.current?.scrollLeft ?? 0,
+                                            startViewStartMs: cameraStateRef.current.viewStartMs,
                                             lastClientX: e.clientX,
                                             origStartAt: node.startAt,
                                             origEndAt: node.endAt,
@@ -3093,12 +3312,13 @@ export function TimelineCanvas({
                               })}
                             </div>
 
-                            {expandedEntry &&
+                            {showExpandedSubLane &&
+                              expandedEntry &&
                               renderDetailsLane(
                                 expandedEntry.node,
-                                expandedLeftPx,
-                                expandedWidthPx,
-                                expandedLeftPx,
+                                subLaneLeft,
+                                Math.max(32, subLaneRight - subLaneLeft),
+                                subLaneLeft,
                                 expandedDeltaMins,
                                 1
                               )}
@@ -3112,6 +3332,60 @@ export function TimelineCanvas({
           </div>
         </div>
       </div>
+
+      {/* Horizontal Mini-Scrubber (Viewport-Locked Pan) */}
+      {!focusedTask && (
+        <div className="timeline-scrubber" aria-label="Navegação horizontal no tempo">
+          <div
+            ref={scrubberTrackRef}
+            className="timeline-scrubber-track"
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              const track = scrubberTrackRef.current;
+              if (!track) return;
+              e.preventDefault();
+              cancelJumpAnimation();
+              const rect = track.getBoundingClientRect();
+              const scrubFromClientX = (cx: number) => {
+                const ratio = Math.max(0, Math.min(1, (cx - rect.left) / Math.max(1, rect.width)));
+                const targetCenterMs =
+                  scrubberInfo.rangeStartMs + ratio * scrubberInfo.totalRangeMs;
+                const cur = cameraStateRef.current;
+                const viewSpanMs = ((viewportWidthRef.current || 1280) / cur.pxPerHour) * 3600000;
+                const nextCam = {
+                  viewStartMs: targetCenterMs - viewSpanMs * 0.5,
+                  pxPerHour: cur.pxPerHour,
+                };
+                cameraStateRef.current = nextCam;
+                setCamera(nextCam);
+              };
+              scrubFromClientX(e.clientX);
+              const onMove = (ev: PointerEvent) => scrubFromClientX(ev.clientX);
+              const onUp = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+                window.removeEventListener('pointercancel', onUp);
+              };
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+              window.addEventListener('pointercancel', onUp);
+            }}
+          >
+            <div
+              className="timeline-scrubber-now"
+              style={{ left: `${scrubberInfo.nowPct}%` }}
+              title="Agora"
+            />
+            <div
+              className="timeline-scrubber-thumb"
+              style={{
+                left: `${scrubberInfo.thumbLeftPct}%`,
+                width: `${scrubberInfo.thumbWidthPct}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Live Drag / Resize Floating Telemetry Pill */}
       {activeDragTooltip && (
@@ -3152,4 +3426,4 @@ export function TimelineCanvas({
       )}
     </div>
   );
-}
+});
