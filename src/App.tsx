@@ -306,6 +306,7 @@ export default function App() {
   const savedRootViewRef = useRef<{ zoom: number; centerHours: number } | null>(null);
   const pendingRestoreCenterHoursRef = useRef<number | null>(null);
   const pendingZoomAnchorRef = useRef<{ anchorHours: number; anchorRatio: number } | null>(null);
+  const predictedZoomScrollRef = useRef<{ pxPerHour: number; scrollLeft: number } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
 
@@ -908,6 +909,7 @@ export default function App() {
       const centerHours = pendingRestoreCenterHoursRef.current;
       pendingRestoreCenterHoursRef.current = null;
       pendingZoomAnchorRef.current = null;
+      predictedZoomScrollRef.current = null;
       el.scrollLeft = Math.max(0, centerHours * pxPerHour - el.clientWidth * 0.5);
       return;
     }
@@ -965,6 +967,11 @@ export default function App() {
         anchorHours = (el.scrollLeft + el.clientWidth * anchorRatio) / pxPerHour;
       }
 
+      const targetScrollLeft = Math.max(
+        0,
+        anchorHours * clampedZoom - el.clientWidth * anchorRatio
+      );
+      predictedZoomScrollRef.current = { pxPerHour: clampedZoom, scrollLeft: targetScrollLeft };
       pendingZoomAnchorRef.current = { anchorHours, anchorRatio };
       setPxPerHour(clampedZoom);
     },
@@ -983,6 +990,7 @@ export default function App() {
         savedRootViewRef.current = { zoom: pxPerHour, centerHours };
       }
       pendingZoomAnchorRef.current = null;
+      predictedZoomScrollRef.current = null;
       pendingRestoreCenterHoursRef.current = null;
       setActivePopover(null);
       setActiveView('timeline');
@@ -1008,6 +1016,7 @@ export default function App() {
         const saved = savedRootViewRef.current;
         const restoredZoom = saved?.zoom || 5.5;
         pendingZoomAnchorRef.current = null;
+        predictedZoomScrollRef.current = null;
         pendingRestoreCenterHoursRef.current = saved ? saved.centerHours : getNowHoursFromOrigin();
         savedRootViewRef.current = null;
         setFocusedTaskId(null);
@@ -1873,6 +1882,7 @@ export default function App() {
             highlightedNodeId={highlightedNodeId}
             selectedIds={selectedIds}
             scrollContainerRef={scrollContainerRef}
+            predictedZoomScrollRef={predictedZoomScrollRef}
             onExtendHorizon={handleExtendHorizon}
             onChangeZoomAnchored={handleChangeZoomAnchored}
             onVisiblePeriodChange={setVisiblePeriodLabel}

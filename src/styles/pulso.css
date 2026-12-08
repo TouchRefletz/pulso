@@ -897,6 +897,21 @@ textarea {
   cursor: grabbing;
 }
 
+.timeline-scroll-area.is-pan-ready {
+  cursor: grab;
+}
+
+.timeline-scroll-area.is-panning,
+.timeline-scroll-area.is-panning * {
+  cursor: grabbing !important;
+}
+
+.timeline-scroll-area.is-zooming .pure-task-bar,
+.timeline-scroll-area.is-zooming .future-leadin-runway,
+.timeline-scroll-area.is-zooming .bar-external-label {
+  transition: none !important;
+}
+
 .timeline-surface {
   position: relative;
   min-height: 100%;
@@ -1090,7 +1105,8 @@ textarea {
 
 .grid-backdrop {
   position: absolute;
-  inset: 0;
+  top: 0;
+  bottom: 0;
   pointer-events: none;
   z-index: 1;
 }
@@ -1287,11 +1303,17 @@ textarea {
   border-radius: 12px 6px 6px 12px;
 }
 
-.pure-task-bar:hover {
+.pure-task-bar:hover,
+.pure-task-bar.is-hovered {
   transform: translateY(-1px);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 10px 28px rgba(0, 0, 0, 0.42);
   border-color: rgba(255, 255, 255, 0.34);
   z-index: 10;
+}
+
+.pure-task-bar.has-future-leadin {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
 }
 
 .pure-task-bar.is-selected {
@@ -1700,9 +1722,32 @@ textarea {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 10px;
+  width: 12px;
   z-index: 5;
   cursor: ew-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bar-edge-handle::after {
+  content: '';
+  width: 3px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.pure-task-bar:hover .bar-edge-handle::after,
+.pure-task-bar.is-manipulating .bar-edge-handle::after {
+  opacity: 0.75;
+}
+
+.bar-edge-handle:hover::after {
+  opacity: 1 !important;
+  transform: scaleY(1.18);
 }
 
 .bar-edge-handle.left { left: 0; }
@@ -1765,7 +1810,8 @@ textarea {
   text-overflow: ellipsis;
 }
 
-.bar-external-label:hover {
+.bar-external-label:hover,
+.bar-external-label.is-hovered {
   background: rgba(128, 128, 128, 0.16);
   border-color: var(--hairline-strong);
 }
@@ -1924,6 +1970,42 @@ textarea {
   font-size: 10.5px;
   padding-left: 6px;
   border-left: 1px solid var(--hairline);
+}
+
+.drag-delta-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(10, 132, 255, 0.18);
+  color: var(--apple-blue);
+  font-weight: 700;
+  font-size: 10.5px;
+}
+
+.drag-guide-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(120, 165, 255, 0.52);
+  box-shadow: 0 0 8px rgba(10, 132, 255, 0.35);
+  z-index: 14;
+  pointer-events: none;
+}
+
+.bar-drag-origin-ghost {
+  position: absolute;
+  top: 0;
+  height: 54px;
+  border-radius: 12px;
+  border: 1px dashed rgba(148, 163, 184, 0.38);
+  background: rgba(148, 163, 184, 0.05);
+  z-index: 3;
+  pointer-events: none;
+}
+
+.timeline-scroll-area.is-compact .bar-drag-origin-ghost {
+  height: 40px;
+  border-radius: 10px;
 }
 
 .batch-action-bar {
@@ -2609,6 +2691,20 @@ textarea {
   font-size: 11.5px;
   padding: 4px 7px;
   outline: none;
+}
+
+.apple-datetime-input {
+  color-scheme: dark;
+  font-family: var(--font-mono);
+}
+
+[data-theme='light'] .apple-datetime-input {
+  color-scheme: light;
+}
+
+.apple-datetime-input:focus {
+  border-color: rgba(10, 132, 255, 0.6);
+  background: rgba(128, 128, 128, 0.14);
 }
 
 .duration-pill,
@@ -5667,4 +5763,243 @@ textarea {
 .detail-sub-bar.is-micro-tick.done .detail-micro-label {
   color: var(--text-muted);
   text-decoration: line-through;
+}
+
+/* Future Event Hatched Lead-In Runway ("Extensão até Hoje") */
+.future-leadin-runway {
+  position: absolute;
+  top: 0;
+  height: 54px;
+  border-radius: 12px 0 0 12px;
+  border: 1px dashed rgba(148, 163, 184, 0.36);
+  border-right: none;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(148, 163, 184, 0.11) 0 6px,
+      rgba(148, 163, 184, 0.025) 6px 12px
+    ),
+    linear-gradient(
+      90deg,
+      rgba(148, 163, 184, 0.06) 0%,
+      rgba(148, 163, 184, 0.14) 100%
+    );
+  display: flex;
+  align-items: center;
+  overflow: clip;
+  cursor: pointer;
+  z-index: 4;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.22s var(--spring);
+}
+
+.timeline-scroll-area.is-compact .future-leadin-runway {
+  height: 40px;
+  border-radius: 10px 0 0 10px;
+}
+
+.future-leadin-runway:hover,
+.future-leadin-runway.is-hovered {
+  border-color: rgba(148, 163, 184, 0.62);
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(148, 163, 184, 0.16) 0 6px,
+      rgba(148, 163, 184, 0.04) 6px 12px
+    ),
+    linear-gradient(
+      90deg,
+      rgba(148, 163, 184, 0.1) 0%,
+      rgba(148, 163, 184, 0.2) 100%
+    );
+  transform: translateY(-1px);
+  z-index: 8;
+}
+
+.future-leadin-runway.is-manipulating {
+  transition: none;
+  opacity: 0.92;
+  cursor: grabbing;
+  z-index: 15;
+}
+
+.future-leadin-anchor {
+  position: absolute;
+  left: -3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(148, 163, 184, 0.85);
+  box-shadow: 0 0 8px rgba(148, 163, 184, 0.55);
+  pointer-events: none;
+}
+
+.future-leadin-sticky {
+  position: sticky;
+  left: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 0 12px;
+  min-width: 0;
+  max-width: 100%;
+  pointer-events: none;
+}
+
+.timeline-scroll-area.is-compact .future-leadin-sticky {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.future-leadin-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.01em;
+}
+
+.future-leadin-countdown {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.future-leadin-countdown.solo {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.pure-task-bar.is-micro-tick::before {
+  content: '';
+  position: absolute;
+  inset: -4px -8px;
+  cursor: grab;
+}
+
+.pure-task-bar.is-micro-tick.has-future-leadin {
+  border-radius: 0 10px 10px 0;
+  min-width: 14px;
+}
+
+.pure-task-bar.is-micro-tick.has-future-leadin::after {
+  display: none;
+}
+
+[data-theme='light'] .future-leadin-runway {
+  border-color: rgba(100, 116, 139, 0.42);
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(100, 116, 139, 0.13) 0 6px,
+      rgba(100, 116, 139, 0.03) 6px 12px
+    ),
+    linear-gradient(
+      90deg,
+      rgba(100, 116, 139, 0.05) 0%,
+      rgba(100, 116, 139, 0.12) 100%
+    );
+}
+
+[data-theme='light'] .future-leadin-countdown.solo {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(100, 116, 139, 0.28);
+}
+
+/* Ergonomic Date & Time Schedule Card in AnchoredPopover */
+.schedule-prop-row {
+  align-items: flex-start;
+}
+
+.schedule-prop-row .notion-prop-label {
+  padding-top: 8px;
+}
+
+.schedule-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: rgba(128, 128, 128, 0.06);
+  border: 1px solid var(--hairline);
+}
+
+.schedule-presets-row,
+.schedule-duration-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.schedule-preset-btn,
+.schedule-dur-btn {
+  border: 1px solid var(--hairline);
+  background: rgba(128, 128, 128, 0.08);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.schedule-preset-btn:hover,
+.schedule-dur-btn:hover {
+  color: var(--text-primary);
+  background: rgba(128, 128, 128, 0.16);
+}
+
+.schedule-preset-btn.active,
+.schedule-dur-btn.active {
+  background: rgba(10, 132, 255, 0.18);
+  border-color: rgba(10, 132, 255, 0.55);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.schedule-dt-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.schedule-dt-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.schedule-dt-row .apple-datetime-input {
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.schedule-dt-label {
+  width: 30px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.schedule-weekday-tag {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-left: auto;
+  white-space: nowrap;
 }

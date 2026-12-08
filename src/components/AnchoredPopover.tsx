@@ -70,7 +70,16 @@ import {
   toggleRestDate,
 } from '../utils/recurrence';
 import { parseMarkdownLite, toggleMarkdownCheckLine } from '../utils/markdownLite';
-import { addDays, addHours, diffHours, formatDurationHuman } from '../utils/time';
+import {
+  addDays,
+  addHours,
+  addMinutes,
+  diffHours,
+  diffMinutes,
+  formatDateWithWeekdayPt,
+  formatDurationHuman,
+  getNextWeekdayDate,
+} from '../utils/time';
 
 interface AnchoredPopoverProps {
   node: TaskNode;
@@ -1094,40 +1103,172 @@ export function AnchoredPopover({
                   </div>
                 </div>
               </>
-            ) : (
-              <div className="notion-prop-row">
-                <span className="notion-prop-label">Janela</span>
-                <div className="schedule-inputs-wrap">
-                  <input
-                    type="datetime-local"
-                    className="apple-datetime-input"
-                    value={node.startAt}
-                    onChange={(e) => {
-                      const nextStart = e.target.value;
-                      if (!nextStart) return;
-                      const nextEnd =
-                        node.endAt <= nextStart ? addHours(nextStart, 1) : node.endAt;
-                      onUpdate({ ...node, inbox: false, startAt: nextStart, endAt: nextEnd });
-                    }}
-                  />
-                  <span className="schedule-arrow">→</span>
-                  <input
-                    type="datetime-local"
-                    className="apple-datetime-input"
-                    min={node.startAt}
-                    value={node.endAt}
-                    onChange={(e) => {
-                      const nextEnd = e.target.value;
-                      if (!nextEnd) return;
-                      onUpdate({ ...node, inbox: false, endAt: nextEnd < node.startAt ? node.startAt : nextEnd });
-                    }}
-                  />
-                  <span className="duration-pill tabular-nums">
-                    {formatDurationHuman(node.startAt, node.endAt)}
-                  </span>
+            ) : (() => {
+              const spanMins = Math.max(15, diffMinutes(node.startAt, node.endAt));
+              const startDatePart = node.startAt.slice(0, 10);
+              const startTimePart = node.startAt.slice(11, 16) || '09:00';
+              const endDatePart = node.endAt.slice(0, 10);
+              const endTimePart = node.endAt.slice(11, 16) || '10:00';
+              const todayDateStr = nowAt.slice(0, 10);
+              const tomorrowDateStr = addDays(`${todayDateStr}T00:00`, 1).slice(0, 10);
+              const plus3DateStr = addDays(`${todayDateStr}T00:00`, 3).slice(0, 10);
+              const nextMonDateStr = getNextWeekdayDate(nowAt, 1);
+
+              const applyStartAt = (nextStart: string) => {
+                if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(nextStart)) return;
+                onUpdate({
+                  ...node,
+                  inbox: false,
+                  startAt: nextStart,
+                  endAt: addMinutes(nextStart, spanMins),
+                });
+              };
+
+              const applyEndAt = (nextEnd: string) => {
+                if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(nextEnd)) return;
+                const minEnd = addMinutes(node.startAt, 15);
+                onUpdate({
+                  ...node,
+                  inbox: false,
+                  endAt: nextEnd < minEnd ? minEnd : nextEnd,
+                });
+              };
+
+              const quickStarts = [
+                { label: 'Hoje', date: todayDateStr },
+                { label: 'Amanhã', date: tomorrowDateStr },
+                { label: '+3d', date: plus3DateStr },
+                { label: 'Próx. seg', date: nextMonDateStr },
+              ];
+
+              const quickDurations = [
+                { label: '30m', mins: 30 },
+                { label: '1h', mins: 60 },
+                { label: '2h', mins: 120 },
+                { label: '3d', mins: 4320 },
+                { label: '1 sem', mins: 10080 },
+              ];
+
+              const isFullDay =
+                startDatePart === endDatePart && startTimePart === '09:00' && endTimePart === '18:00';
+
+              return (
+                <div className="notion-prop-row schedule-prop-row">
+                  <span className="notion-prop-label">Janela</span>
+                  <div className="schedule-card">
+                    <div className="schedule-presets-row">
+                      {quickStarts.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          className={`schedule-preset-btn ${
+                            startDatePart === preset.date ? 'active' : ''
+                          }`}
+                          onClick={() => applyStartAt(`${preset.date}T${startTimePart}`)}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                      <span className="duration-pill tabular-nums" style={{ marginLeft: 'auto' }}>
+                        {formatDurationHuman(node.startAt, node.endAt)}
+                      </span>
+                    </div>
+
+                    <div className="schedule-dt-grid">
+                      <div className="schedule-dt-row">
+                        <span className="schedule-dt-label">Início</span>
+                        <input
+                          type="date"
+                          className="apple-datetime-input"
+                          aria-label="Data de início"
+                          value={startDatePart}
+                          onChange={(e) => {
+                            if (!e.target.value) return;
+                            applyStartAt(`${e.target.value}T${startTimePart}`);
+                          }}
+                        />
+                        <input
+                          type="time"
+                          className="apple-datetime-input"
+                          aria-label="Hora de início"
+                          value={startTimePart}
+                          onChange={(e) => {
+                            if (!e.target.value) return;
+                            applyStartAt(`${startDatePart}T${e.target.value}`);
+                          }}
+                        />
+                        <span className="schedule-weekday-tag tabular-nums">
+                          {formatDateWithWeekdayPt(node.startAt)}
+                        </span>
+                      </div>
+
+                      <div className="schedule-dt-row">
+                        <span className="schedule-dt-label">Fim</span>
+                        <input
+                          type="date"
+                          className="apple-datetime-input"
+                          aria-label="Data de término"
+                          min={startDatePart}
+                          value={endDatePart}
+                          onChange={(e) => {
+                            if (!e.target.value) return;
+                            applyEndAt(`${e.target.value}T${endTimePart}`);
+                          }}
+                        />
+                        <input
+                          type="time"
+                          className="apple-datetime-input"
+                          aria-label="Hora de término"
+                          value={endTimePart}
+                          onChange={(e) => {
+                            if (!e.target.value) return;
+                            applyEndAt(`${endDatePart}T${e.target.value}`);
+                          }}
+                        />
+                        <span className="schedule-weekday-tag tabular-nums">
+                          {formatDateWithWeekdayPt(node.endAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="schedule-duration-pills">
+                      {quickDurations.map((dur) => (
+                        <button
+                          key={dur.label}
+                          type="button"
+                          className={`schedule-dur-btn tabular-nums ${
+                            spanMins === dur.mins ? 'active' : ''
+                          }`}
+                          onClick={() =>
+                            onUpdate({
+                              ...node,
+                              inbox: false,
+                              endAt: addMinutes(node.startAt, dur.mins),
+                            })
+                          }
+                        >
+                          {dur.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className={`schedule-dur-btn ${isFullDay ? 'active' : ''}`}
+                        onClick={() =>
+                          onUpdate({
+                            ...node,
+                            inbox: false,
+                            startAt: `${startDatePart}T09:00`,
+                            endAt: `${startDatePart}T18:00`,
+                          })
+                        }
+                      >
+                        Dia todo
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             <div className="notion-prop-row">
               <span className="notion-prop-label">Cor</span>
