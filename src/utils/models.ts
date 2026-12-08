@@ -244,42 +244,56 @@ export const PATTERN_STYLES: PatternSpec[] = [
   { id: 'solid', label: 'Vidro' },
 ];
 
+const PATTERN_CSS_CACHE: Partial<
+  Record<PatternStyle, { backgroundImage: string; backgroundSize: string }>
+> = {};
+
 export function getPatternBackgroundCss(pattern: PatternStyle): {
   backgroundImage: string;
   backgroundSize: string;
 } {
+  const cached = PATTERN_CSS_CACHE[pattern];
+  if (cached) return cached;
+
+  let res: { backgroundImage: string; backgroundSize: string };
   switch (pattern) {
     case 'stars': {
       // Crisp staggered 4-point geometric star pattern (28x28) clearly visible across the completed span
       const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'><path d='M7 2.4 L8.1 5.9 L11.6 7 L8.1 8.1 L7 11.6 L5.9 8.1 L2.4 7 L5.9 5.9 Z' fill='rgba(255,255,255,0.52)'/><path d='M21 16.4 L21.85 19.15 L24.6 20 L21.85 20.85 L21 23.6 L20.15 20.85 L17.4 20 L20.15 19.15 Z' fill='rgba(255,255,255,0.34)'/></svg>`;
-      return {
+      res = {
         backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(svg)}")`,
         backgroundSize: '28px 28px',
       };
+      break;
     }
     case 'stripes': {
       // Crisp architectural 45-degree diagonal lines
       const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M-2 12 L12 -2 M0 14 L14 0' stroke='rgba(255,255,255,0.28)' stroke-width='2'/></svg>`;
-      return {
+      res = {
         backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(svg)}")`,
         backgroundSize: '12px 12px',
       };
+      break;
     }
     case 'dots': {
       // Clean Swiss dot matrix
       const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'><circle cx='3' cy='3' r='1.4' fill='rgba(255,255,255,0.40)'/><circle cx='8' cy='8' r='1.1' fill='rgba(255,255,255,0.24)'/></svg>`;
-      return {
+      res = {
         backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(svg)}")`,
         backgroundSize: '10px 10px',
       };
+      break;
     }
     case 'solid': {
-      return {
+      res = {
         backgroundImage: 'none',
         backgroundSize: 'auto',
       };
+      break;
     }
   }
+  PATTERN_CSS_CACHE[pattern] = res;
+  return res;
 }
 
 export function getTaskProgress(node: TaskNode, nowAt: string = nowLocalDateTime()): number {
