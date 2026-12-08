@@ -296,28 +296,123 @@ export function getPatternBackgroundCss(pattern: PatternStyle): {
   return res;
 }
 
-export function getTaskProgress(node: TaskNode, nowAt: string = nowLocalDateTime()): number {
+export interface TaskProgressDetail {
+  progress: number;
+  requiredTotal: number;
+  requiredDone: number;
+  optionalTotal: number;
+  optionalDone: number;
+  optionalRemaining: number;
+  allRequiredDone: boolean;
+  hasPendingOptionals: boolean;
+  bonusRatio: number;
+  pendingOptionalTitles: string[];
+}
+
+export function getTaskProgressDetail(
+  node: TaskNode,
+  nowAt: string = nowLocalDateTime()
+): TaskProgressDetail {
   if (node.mode === 'numeric') {
     const target = node.targetValue ?? 0;
     const current = node.currentValue ?? 0;
-    if (target <= 0) return 0;
-    return Math.min(100, Math.round((current / target) * 100));
+    const progress = target <= 0 ? 0 : Math.min(100, Math.round((current / target) * 100));
+    return {
+      progress,
+      requiredTotal: 0,
+      requiredDone: 0,
+      optionalTotal: 0,
+      optionalDone: 0,
+      optionalRemaining: 0,
+      allRequiredDone: progress >= 100,
+      hasPendingOptionals: false,
+      bonusRatio: 0,
+      pendingOptionalTitles: [],
+    };
   }
 
   if (node.kind === 'continuous') {
     if (node.mode === 'checklist' && node.children.length > 0) {
-      const doneToday = node.children.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length;
-      return Math.round((doneToday / node.children.length) * 100);
+      const required = node.children.filter((c) => !c.optional);
+      const optional = node.children.filter((c) => c.optional);
+      const reqDone = required.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length;
+      const optPending = optional.filter((c) => !isContinuousChildDoneOnDate(c, nowAt));
+      const optDone = optional.length - optPending.length;
+      const effectiveList = required.length > 0 ? required : node.children;
+      const effectiveDone =
+        required.length > 0
+          ? reqDone
+          : node.children.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length;
+      const progress = Math.round((effectiveDone / effectiveList.length) * 100);
+      return {
+        progress,
+        requiredTotal: required.length,
+        requiredDone: reqDone,
+        optionalTotal: optional.length,
+        optionalDone: optDone,
+        optionalRemaining: optPending.length,
+        allRequiredDone: progress >= 100,
+        hasPendingOptionals: optPending.length > 0,
+        bonusRatio: optional.length > 0 ? optDone / optional.length : 0,
+        pendingOptionalTitles: optPending.map((c) => c.title),
+      };
     }
-    return computeContinuousProgress(node, nowAt);
+    const progress = computeContinuousProgress(node, nowAt);
+    return {
+      progress,
+      requiredTotal: 0,
+      requiredDone: 0,
+      optionalTotal: 0,
+      optionalDone: 0,
+      optionalRemaining: 0,
+      allRequiredDone: progress >= 100,
+      hasPendingOptionals: false,
+      bonusRatio: 0,
+      pendingOptionalTitles: [],
+    };
   }
 
   if (node.children.length === 0) {
-    return node.done ? 100 : 0;
+    const progress = node.done ? 100 : 0;
+    return {
+      progress,
+      requiredTotal: 0,
+      requiredDone: 0,
+      optionalTotal: 0,
+      optionalDone: 0,
+      optionalRemaining: 0,
+      allRequiredDone: progress >= 100,
+      hasPendingOptionals: false,
+      bonusRatio: 0,
+      pendingOptionalTitles: [],
+    };
   }
 
-  const total = node.children.reduce((sum, child) => sum + getTaskProgress(child, nowAt), 0);
-  return Math.round(total / node.children.length);
+  const required = node.children.filter((c) => !c.optional);
+  const optional = node.children.filter((c) => c.optional);
+  const reqDone = required.filter((c) => getTaskProgress(c, nowAt) === 100).length;
+  const optPending = optional.filter((c) => getTaskProgress(c, nowAt) < 100);
+  const optDone = optional.length - optPending.length;
+  const effectiveList = required.length > 0 ? required : node.children;
+  const total = effectiveList.reduce((sum, child) => sum + getTaskProgress(child, nowAt), 0);
+  const progress = Math.round(total / effectiveList.length);
+
+  return {
+    progress,
+    requiredTotal: required.length,
+    requiredDone: reqDone,
+    optionalTotal: optional.length,
+    optionalDone: optDone,
+    optionalRemaining: optPending.length,
+    allRequiredDone: progress >= 100,
+    hasPendingOptionals: optPending.length > 0,
+    bonusRatio: optional.length > 0 ? optDone / optional.length : 0,
+    pendingOptionalTitles: optPending.map((c) => c.title),
+  };
+}
+
+export function getTaskProgress(node: TaskNode, nowAt: string = nowLocalDateTime()): number {
+  return getTaskProgressDetail(node, nowAt).progress;
 }
 
 export function getTaskNowRatio(
@@ -488,23 +583,81 @@ export function buildContinuousUrgencyGradient(
   };
 }
 
+export type TaskPriorityTier = 'pinned' | 'critical' | 'active' | 'distant' | 'bonus_only' | 'done';
+
+export function getTaskPriorityTier(node: TaskNode, nowAt: string): TaskPriorityTier {
+  if (node.kind === 'continuous') {
+    if (node.pinned) return 'pinned';
+    const cycle = getContinuousCycleUrgency(node, nowAt);
+    if (cycle.state === 'pending_today') return 'critical';
+    if (cycle.state === 'not_due_today') return 'distant';
+    return 'done';
+  }
+
+  const detail = getTaskProgressDetail(node, nowAt);
+  const isPastEnd = node.endAt < nowAt;
+  if (detail.progress >= 100) {
+    if (detail.hasPendingOptionals && !isPastEnd) return 'bonus_only';
+    return 'done';
+  }
+
+  if (node.pinned) return 'pinned';
+  const hoursUntilStart = diffHours(nowAt, node.startAt);
+  const hoursUntilEnd = diffHours(nowAt, node.endAt);
+  if (isTaskOverdue(node, nowAt) || hoursUntilEnd <= 48) return 'critical';
+  if (hoursUntilStart <= 24 * 7) return 'active';
+  return 'distant';
+}
+
 export function computeTaskSortScore(node: TaskNode, nowAt: string): number {
-  const prioWeight = (5 - (node.priority ?? 3)) * 0.25;
-  const pinBoost = node.pinned ? 10 : 0;
+  const prioBonus = (5 - (node.priority ?? 3)) * 1.5;
+  const pinBoost = node.pinned ? 200 : 0;
 
   if (node.kind === 'continuous') {
     const cycle = getContinuousCycleUrgency(node, nowAt);
-    const cycleWeight =
-      cycle.state === 'pending_today'
-        ? 0.55 + cycle.urgency * 0.95
-        : cycle.urgency * 0.3;
-    return pinBoost + prioWeight + cycleWeight;
+    if (cycle.state === 'pending_today') {
+      return pinBoost + 70 + cycle.urgency * 20 + prioBonus;
+    }
+    if (cycle.state === 'not_due_today') {
+      const nextIso = getNextScheduledDate(node, nowAt);
+      const daysUntilNext = nextIso
+        ? Math.max(1, diffHours(nowAt, `${nextIso}T00:00`) / 24)
+        : 30;
+      return pinBoost + 30 + 15 / (1 + daysUntilNext) + prioBonus * 0.5;
+    }
+    if (cycle.state === 'done_today') {
+      return -20 + prioBonus * 0.2;
+    }
+    return -30 + prioBonus * 0.2;
   }
 
-  const ratio = getTaskNowRatio(node, nowAt);
-  const prog = getTaskProgress(node, nowAt) / 100;
-  const lag = Math.max(0, ratio - prog);
-  return pinBoost + prioWeight + ratio * 0.6 + lag * 0.8;
+  const detail = getTaskProgressDetail(node, nowAt);
+  const tier = getTaskPriorityTier(node, nowAt);
+
+  if (tier === 'done') {
+    return -100 + parseLocalDateTime(node.endAt).getTime() / 1e12;
+  }
+
+  if (tier === 'bonus_only') {
+    const daysLeft = Math.max(0, diffHours(nowAt, node.endAt) / 24);
+    return 5 + prioBonus * 0.3 + 1 / (1 + daysLeft);
+  }
+
+  if (isTaskOverdue(node, nowAt)) {
+    const overdueDays = Math.abs(diffHours(nowAt, node.endAt)) / 24;
+    return pinBoost + 90 + prioBonus + Math.min(10, overdueDays);
+  }
+
+  if (tier === 'critical' || tier === 'active') {
+    const hoursLeft = Math.max(0.5, diffHours(nowAt, node.endAt));
+    const urgencyProximity = 25 / (1 + hoursLeft / 48);
+    const ratio = getTaskNowRatio(node, nowAt);
+    const lag = Math.max(0, ratio - detail.progress / 100);
+    return pinBoost + 45 + urgencyProximity + lag * 18 + prioBonus;
+  }
+
+  const daysUntilStart = Math.max(7, diffHours(nowAt, node.startAt) / 24);
+  return pinBoost + 20 + 18 / (1 + daysUntilStart / 14) + prioBonus * 0.4;
 }
 
 export function sortTasksList(

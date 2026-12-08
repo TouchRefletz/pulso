@@ -52,6 +52,8 @@ import {
 import {
   COLOR_THEMES,
   PRIORITY_SPECS,
+  type TaskPriorityTier,
+  type TaskProgressDetail,
   buildContinuousUrgencyGradient,
   buildUrgencyGradient,
   computeDayCognitiveLoad,
@@ -60,7 +62,9 @@ import {
   getPatternBackgroundCss,
   getSmartNumericSteps,
   getTaskNowRatio,
+  getTaskPriorityTier,
   getTaskProgress,
+  getTaskProgressDetail,
   isTaskOverdue,
   sortTasksList,
 } from '../utils/models';
@@ -127,6 +131,7 @@ const HOLD_VISUAL_DELAY_MS = 110;
 const HOLD_TRIGGER_MS = 450;
 const HATCH_PATTERN_PERIOD_PX = 12 * Math.SQRT2; // 16.9705627px for 12px -45deg stripes
 const PACK_REF_PX_PER_HOUR = 8;
+const LEAD_IN_MAX_MINUTES = 7 * 24 * 60;
 
 const tx3d = (x: number): string => `translate3d(${x.toFixed(2)}px, 0, 0)`;
 
@@ -135,6 +140,8 @@ interface PrecomputedNodeRenderData {
   endMs: number;
   isIndefinite: boolean;
   progress: number;
+  progressDetail: TaskProgressDetail;
+  priorityTier: TaskPriorityTier;
   overdue: boolean;
   nowRatio: number;
   gradientBg: string;
@@ -301,6 +308,7 @@ function packTopLevelRows(
     const isExpandedParent = Boolean(
       entry.node.expanded && entry.node.mode === 'checklist' && entry.node.children.length > 0
     );
+    const leadInMins = nowAt ? diffMinutes(nowAt, entry.node.startAt) : 0;
     const hasLeadIn = Boolean(
       nowAt &&
         packNowLeftPx !== undefined &&
@@ -308,7 +316,8 @@ function packTopLevelRows(
         !entry.node.isMilestone &&
         getTaskProgress(entry.node, nowAt) < 100 &&
         !isTaskOverdue(entry.node, nowAt) &&
-        diffMinutes(nowAt, entry.node.startAt) > 0 &&
+        leadInMins > 0 &&
+        leadInMins <= LEAD_IN_MAX_MINUTES &&
         packNowLeftPx < entry.leftPx - 4
     );
     const leadInSpan = hasLeadIn && packNowLeftPx !== undefined ? entry.leftPx - packNowLeftPx : 0;
@@ -440,7 +449,9 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   const [interaction, setInteraction] = useState<InteractionState | null>(null);
   const [hoverGhost, setHoverGhost] = useState<HoverGhost | null>(null);
   const [holdingNodeId, setHoldingNodeId] = useState<string | null>(null);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
+    completed: true,
+  });
   const [verticalDragId, setVerticalDragId] = useState<string | null>(null);
   const [verticalDropTargetId, setVerticalDropTargetId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -1608,7 +1619,9 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         : node.endAt;
       const startMs = parseLocalDateTime(node.startAt).getTime();
       const endMs = parseLocalDateTime(effectiveEndAt).getTime();
-      const progress = getTaskProgress(node, nowAt);
+      const progressDetail = getTaskProgressDetail(node, nowAt);
+      const progress = progressDetail.progress;
+      const priorityTier = getTaskPriorityTier(node, nowAt);
       const overdue = isTaskOverdue(node, nowAt);
       const nowRatio = getTaskNowRatio(node, nowAt, effectiveEndAt);
       const continuousEval =
@@ -1657,6 +1670,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         endMs,
         isIndefinite,
         progress,
+        progressDetail,
+        priorityTier,
         overdue,
         nowRatio,
         gradientBg,
@@ -1676,7 +1691,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           !node.isMilestone &&
           progress < 100 &&
           !overdue &&
-          startMs > nowMs,
+          startMs > nowMs &&
+          startMs - nowMs <= LEAD_IN_MAX_MINUTES * 60000,
       });
     }
     return map;
@@ -1690,12 +1706,35 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   // Build grouped sections
   const sections = useMemo(() => {
     const sorted = sortList(filteredNodes);
-    if (focusedTask || groupBy === 'none') {
+    if (focusedTask) {
       return [{ id: 'all', title: '', badge: '', items: sorted }];
+    }
+    if (groupBy === 'none') {
+      const activeItems = sorted.filter((n) => getTaskPriorityTier(n, nowAt) !== 'done' || n.kind === 'continuous');
+      const doneItems = sorted
+        .filter((n) => n.kind !== 'continuous' && getTaskPriorityTier(n, nowAt) === 'done')
+        .sort((a, b) => b.endAt.localeCompare(a.endAt));
+      const out: Array<{ id: string; title: string; badge: string; items: TaskNode[] }> = [];
+      if (activeItems.length > 0 || doneItems.length === 0) {
+        out.push({ id: 'all', title: '', badge: '', items: activeItems });
+      }
+      if (doneItems.length > 0) {
+        out.push({
+          id: 'completed',
+          title: 'Concluídas & Passadas',
+          badge: `${doneItems.length}`,
+          items: doneItems,
+        });
+      }
+      return out;
     }
     if (groupBy === 'kind') {
       const cont = sorted.filter((n) => n.kind === 'continuous');
-      const dead = sorted.filter((n) => n.kind !== 'continuous');
+      const deadAll = sorted.filter((n) => n.kind !== 'continuous');
+      const deadActive = deadAll.filter((n) => getTaskPriorityTier(n, nowAt) !== 'done');
+      const deadDone = deadAll
+        .filter((n) => getTaskPriorityTier(n, nowAt) === 'done')
+        .sort((a, b) => b.endAt.localeCompare(a.endAt));
       const out: Array<{ id: string; title: string; badge: string; items: TaskNode[] }> = [];
       if (cont.length > 0) {
         out.push({
@@ -1705,13 +1744,50 @@ export const TimelineCanvas = memo(function TimelineCanvas({
           items: cont,
         });
       }
-      if (dead.length > 0) {
+      if (deadActive.length > 0) {
         out.push({
           id: 'deadline',
-          title: 'Prazo Único · Objetivos & Entregas',
-          badge: `${dead.length}`,
-          items: dead,
+          title: 'Prazo Único · Ativas',
+          badge: `${deadActive.length}`,
+          items: deadActive,
         });
+      }
+      if (deadDone.length > 0) {
+        out.push({
+          id: 'completed',
+          title: 'Concluídas & Passadas',
+          badge: `${deadDone.length}`,
+          items: deadDone,
+        });
+      }
+      return out;
+    }
+    if (groupBy === 'horizon') {
+      const critical: TaskNode[] = [];
+      const active: TaskNode[] = [];
+      const distant: TaskNode[] = [];
+      const done: TaskNode[] = [];
+      for (const n of sorted) {
+        const tier = getTaskPriorityTier(n, nowAt);
+        if (tier === 'pinned' || tier === 'critical') critical.push(n);
+        else if (tier === 'active' || tier === 'bonus_only') active.push(n);
+        else if (tier === 'distant') distant.push(n);
+        else if (n.kind === 'continuous') distant.push(n);
+        else done.push(n);
+      }
+      done.sort((a, b) => b.endAt.localeCompare(a.endAt));
+      const out: Array<{ id: string; title: string; badge: string; items: TaskNode[] }> = [];
+      if (critical.length > 0) {
+        out.push({ id: 'hz-critical', title: 'Agora & Críticas', badge: `${critical.length}`, items: critical });
+      }
+      if (active.length > 0) {
+        out.push({ id: 'hz-active', title: 'Em Andamento & Próximas', badge: `${active.length}`, items: active });
+      }
+      if (distant.length > 0) {
+        out.push({ id: 'hz-distant', title: 'Horizonte Distante', badge: `${distant.length}`, items: distant });
+      }
+      if (done.length > 0) {
+        out.push({ id: 'completed', title: 'Concluídas & Passadas', badge: `${done.length}`, items: done });
       }
       return out;
     }
@@ -1742,7 +1818,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       { id: 'en-med', title: 'Fluxo Constante', badge: '', items: sorted.filter((n) => !n.energy || n.energy === 'medium') },
       { id: 'en-low', title: 'Energia Leve', badge: '', items: sorted.filter((n) => n.energy === 'low') },
     ].filter((g) => g.items.length > 0);
-  }, [filteredNodes, focusedTask, groupBy, sortList]);
+  }, [filteredNodes, focusedTask, groupBy, sortList, nowAt]);
 
   const overdueDeadlineCount = useMemo(
     () => nodes.filter((n) => isTaskOverdue(n, nowAt)).length,
@@ -2027,8 +2103,10 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                     role="button"
                     tabIndex={0}
                     className={`detail-sub-bar ${childDoneVisual ? 'done' : ''} ${
-                      child.isMilestone ? 'is-milestone' : ''
-                    } ${isMicroChild ? 'is-micro-tick' : ''} ${isManipulating ? 'is-manipulating' : ''} ${
+                      child.optional ? 'is-optional' : ''
+                    } ${child.isMilestone ? 'is-milestone' : ''} ${
+                      isMicroChild ? 'is-micro-tick' : ''
+                    } ${isManipulating ? 'is-manipulating' : ''} ${
                       childIsHolding ? 'is-holding' : ''
                     }`}
                     style={{
@@ -2182,6 +2260,12 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                     <span className={isMicroChild ? 'detail-micro-label' : 'detail-sub-title'}>
                       {child.title}
                     </span>
+
+                    {child.optional && !isMicroChild && (
+                      <span className="detail-optional-tag" title="Subtarefa opcional">
+                        OPC
+                      </span>
+                    )}
 
                     {!isContinuousParent && !child.isMilestone && !isMicroChild && (
                       <>
@@ -2623,7 +2707,9 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                     {sec.title && (
                       <button
                         type="button"
-                        className="section-zone-header"
+                        className={`section-zone-header ${
+                          sec.id === 'completed' ? 'is-completed-zone' : ''
+                        }`}
                         onClick={() =>
                           setCollapsedGroups((prev) => ({ ...prev, [sec.id]: !prev[sec.id] }))
                         }
@@ -2636,6 +2722,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                           }}
                         />
                         {sec.id === 'continuous' && <Repeat size={12} style={{ color: '#30D158' }} />}
+                        {sec.id === 'completed' && <Check size={12} style={{ color: 'var(--text-muted)' }} />}
                         <span>{sec.title}</span>
                         {sec.badge && <span className="section-zone-count tabular-nums">{sec.badge}</span>}
                       </button>
@@ -2727,7 +2814,13 @@ export const TimelineCanvas = memo(function TimelineCanvas({
 
                                 const leftPx = msToX(startMs);
                                 const rawWidthPx = ((endMs - startMs) / 3600000) * pxPerHour;
-                                const progress = pre ? pre.progress : getTaskProgress(node, nowAt);
+                                const progressDetail = pre
+                                  ? pre.progressDetail
+                                  : getTaskProgressDetail(node, nowAt);
+                                const progress = progressDetail.progress;
+                                const priorityTier = pre
+                                  ? pre.priorityTier
+                                  : getTaskPriorityTier(node, nowAt);
                                 const overdue = pre ? pre.overdue : isTaskOverdue(node, nowAt);
                                 const isFutureCandidate = pre
                                   ? pre.isFutureCandidate
@@ -2736,7 +2829,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                     !node.isMilestone &&
                                     progress < 100 &&
                                     !overdue &&
-                                    startMs > nowMs;
+                                    startMs > nowMs &&
+                                    startMs - nowMs <= LEAD_IN_MAX_MINUTES * 60000;
                                 const hasFutureLeadIn = isFutureCandidate && nowLeftPx < leftPx - 4;
                                 const isMicroTick = !node.isMilestone && rawWidthPx < 22;
                                 const widthPx = isMicroTick
@@ -3129,6 +3223,15 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                           isHighlighted ? 'is-highlighted' : ''
                                         } ${isSelected ? 'is-selected' : ''} ${
                                           hasConflict ? 'has-conflict' : ''
+                                        } ${
+                                          priorityTier === 'distant' ? 'is-tier-distant' : ''
+                                        } ${
+                                          priorityTier === 'done' ? 'is-tier-done' : ''
+                                        } ${
+                                          progressDetail.allRequiredDone &&
+                                          progressDetail.hasPendingOptionals
+                                            ? 'is-bonus-available'
+                                            : ''
                                         }`}
                                         style={{
                                           transform: tx3d(renderLeftPx),
@@ -3429,6 +3532,24 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                             <span className="bar-pure-title">{node.title}</span>
                                           )}
 
+                                          {node.mode === 'checklist' &&
+                                            progressDetail.optionalTotal > 0 &&
+                                            progressDetail.allRequiredDone &&
+                                            showInternalTitle &&
+                                            (progressDetail.hasPendingOptionals ? (
+                                              <span className="bar-optional-pill">
+                                                <Sparkles size={10} />
+                                                <span>✓ · +{progressDetail.optionalRemaining} opt</span>
+                                              </span>
+                                            ) : (
+                                              <span
+                                                className="bar-optional-pill all-bonus-done"
+                                                title="Obrigatórias e todos os opcionais concluídos"
+                                              >
+                                                ★ +{progressDetail.optionalTotal}
+                                              </span>
+                                            ))}
+
                                           {node.kind === 'continuous' && node.dailyTime && showExtraMeta && (
                                             <span className="bar-daily-time-chip tabular-nums">
                                               {node.dailyEndTime
@@ -3538,6 +3659,46 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                       </div>
                                     )}
 
+                                    {barVisible &&
+                                      isHovered &&
+                                      !activeEdit &&
+                                      progressDetail.allRequiredDone &&
+                                      progressDetail.hasPendingOptionals && (
+                                        <div
+                                          className="bar-optional-preview-tooltip"
+                                          style={{
+                                            transform: tx3d(
+                                              Math.max(visMin + 8, Math.min(visMax - 270, renderLeftPx))
+                                            ),
+                                          }}
+                                        >
+                                          <div className="bar-opt-tip-head">
+                                            <Sparkles size={11} />
+                                            <span>
+                                              Meta obrigatória concluída ({progressDetail.requiredDone}/
+                                              {progressDetail.requiredTotal})
+                                            </span>
+                                          </div>
+                                          <div className="bar-opt-tip-sub">
+                                            +{progressDetail.optionalRemaining}{' '}
+                                            {progressDetail.optionalRemaining === 1
+                                              ? 'opcional disponível'
+                                              : 'opcionais disponíveis'}{' '}
+                                            se quiser:
+                                          </div>
+                                          <ul className="bar-opt-tip-list">
+                                            {progressDetail.pendingOptionalTitles.slice(0, 4).map((t, idx) => (
+                                              <li key={idx}>{t}</li>
+                                            ))}
+                                            {progressDetail.pendingOptionalTitles.length > 4 && (
+                                              <li className="more">
+                                                +{progressDetail.pendingOptionalTitles.length - 4} mais...
+                                              </li>
+                                            )}
+                                          </ul>
+                                        </div>
+                                      )}
+
                                     {!showInternalTitle && !hideExternalForLeadIn && (
                                       <button
                                         type="button"
@@ -3602,6 +3763,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                       >
                                         {node.pinned && <Pin size={10} style={{ opacity: 0.75, flexShrink: 0 }} />}
                                         <span>{node.title}</span>
+                                        {progressDetail.allRequiredDone && progressDetail.hasPendingOptionals && (
+                                          <span className="bar-optional-pill inline-ext">
+                                            ✓ +{progressDetail.optionalRemaining} opt
+                                          </span>
+                                        )}
                                       </button>
                                     )}
                                   </div>

@@ -606,6 +606,7 @@ export function TopBar({
                           onChange={(e) => onChangeGroupBy(e.target.value as GroupByMode)}
                         >
                           <option value="kind">Contínuas / Prazo</option>
+                          <option value="horizon">Horizonte de Prioridade</option>
                           <option value="space">Espaço</option>
                           <option value="priority">Prioridade</option>
                           <option value="energy">Energia</option>

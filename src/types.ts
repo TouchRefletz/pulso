@@ -32,7 +32,7 @@ export type TaskStatus = 'todo' | 'in_progress' | 'blocked' | 'review' | 'done';
 
 export type AppView = 'timeline' | 'eisenhower' | 'kanban' | 'calendar' | 'habits';
 
-export type GroupByMode = 'kind' | 'space' | 'priority' | 'energy' | 'none';
+export type GroupByMode = 'kind' | 'horizon' | 'space' | 'priority' | 'energy' | 'none';
 
 export type SortByMode = 'urgency' | 'deadline' | 'start' | 'progress' | 'manual';
 
@@ -96,6 +96,7 @@ export interface TaskNode {
   endAt: string;   // Local YYYY-MM-DDTHH:mm
   expanded?: boolean;
   isMilestone?: boolean;
+  optional?: boolean;
   indefinite?: boolean;       // For continuous tasks with no end date
   dailyTime?: string;         // Optional HH:mm start time for recurring cycles
   dailyEndTime?: string;      // Optional HH:mm end time for recurring cycles

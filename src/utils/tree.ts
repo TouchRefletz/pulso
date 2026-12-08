@@ -124,17 +124,27 @@ export function clampRange(
   return { startAt: s, endAt: e };
 }
 
-export function setSubtreeDone(node: TaskNode, done: boolean): TaskNode {
+export function setSubtreeDone(
+  node: TaskNode,
+  done: boolean,
+  includeOptionals: boolean = true
+): TaskNode {
   if (node.mode === 'numeric') {
     return node;
   }
   if (node.children.length === 0) {
     return { ...node, done };
   }
+  const hasRequiredChild = node.children.some((c) => !c.optional);
   return {
     ...node,
     done,
-    children: node.children.map((c) => setSubtreeDone(c, done)),
+    children: node.children.map((c) => {
+      if (!includeOptionals && hasRequiredChild && c.optional) {
+        return c;
+      }
+      return setSubtreeDone(c, done, includeOptionals);
+    }),
   };
 }
 
@@ -142,7 +152,7 @@ export function toggleNodeDoneSmart(nodes: TaskNode[], id: string): TaskNode[] {
   return updateNodeById(nodes, id, (node) => {
     if (node.children.length > 0) {
       const shouldMarkDone = getTaskProgress(node) < 100;
-      return setSubtreeDone(node, shouldMarkDone);
+      return setSubtreeDone(node, shouldMarkDone, false);
     }
     return { ...node, done: !node.done };
   });
@@ -253,6 +263,7 @@ function sanitizeImportedNode(raw: unknown): TaskNode | null {
     endAt: obj.endAt,
     expanded: typeof obj.expanded === 'boolean' ? obj.expanded : undefined,
     isMilestone: typeof obj.isMilestone === 'boolean' ? obj.isMilestone : undefined,
+    optional: typeof obj.optional === 'boolean' ? obj.optional : undefined,
     recurrence: obj.recurrence && typeof obj.recurrence === 'object' ? (obj.recurrence as TaskNode['recurrence']) : undefined,
     completedDates: Array.isArray(obj.completedDates) ? (obj.completedDates as string[]) : undefined,
     restDates: Array.isArray(obj.restDates) ? (obj.restDates as string[]) : undefined,

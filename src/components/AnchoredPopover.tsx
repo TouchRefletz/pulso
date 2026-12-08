@@ -59,6 +59,7 @@ import {
   getSmartNumericSteps,
   getTaskNowRatio,
   getTaskProgress,
+  getTaskProgressDetail,
   isTaskOverdue,
 } from '../utils/models';
 import {
@@ -455,7 +456,8 @@ export function AnchoredPopover({
     previewNotes,
   ]);
 
-  const progress = getTaskProgress(node, nowAt);
+  const progressDetail = getTaskProgressDetail(node, nowAt);
+  const progress = progressDetail.progress;
   const nowRatio = getTaskNowRatio(node, nowAt);
   const overdue = isTaskOverdue(node, nowAt);
   const cycleUrgency =
@@ -781,6 +783,21 @@ export function AnchoredPopover({
               placeholder="Nome da tarefa..."
               onChange={(e) => updateField('title', e.target.value)}
             />
+            {parentNode && (
+              <button
+                type="button"
+                className={`trello-optional-btn ${node.optional ? 'active' : ''}`}
+                onClick={() => updateField('optional', !node.optional)}
+                title={
+                  node.optional
+                    ? 'Subtarefa opcional (não bloqueia 100% da tarefa pai). Clique para tornar obrigatória.'
+                    : 'Marcar esta subtarefa como opcional (bônus)'
+                }
+              >
+                <Sparkles size={11} />
+                <span>{node.optional ? 'Opcional' : 'Obrig.'}</span>
+              </button>
+            )}
           </div>
 
           {/* Continuous Check-in & Streak Telemetry */}
@@ -1387,10 +1404,26 @@ export function AnchoredPopover({
                   node.kind === 'continuous' ? (
                     <>
                       <span>
-                        Subtarefas ({node.children.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length}/
-                        {node.children.length} hoje)
+                        {progressDetail.optionalTotal > 0
+                          ? `Subtarefas (${progressDetail.requiredDone}/${progressDetail.requiredTotal} obrig. hoje)`
+                          : `Subtarefas (${node.children.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length}/${node.children.length} hoje)`}
                       </span>
                       <span className="continuous-cycle-sub-badge">Reinicia por ciclo</span>
+                    </>
+                  ) : progressDetail.optionalTotal > 0 ? (
+                    <>
+                      <span>
+                        Subtarefas ({progressDetail.requiredDone}/{progressDetail.requiredTotal} obrig.)
+                      </span>
+                      {progressDetail.hasPendingOptionals ? (
+                        <span className="optional-count-pill">
+                          <Sparkles size={10} />+{progressDetail.optionalRemaining} opt
+                        </span>
+                      ) : (
+                        <span className="optional-count-pill is-complete">
+                          ★ {progressDetail.optionalDone}/{progressDetail.optionalTotal} bônus
+                        </span>
+                      )}
                     </>
                   ) : (
                     `Subtarefas (${node.children.filter((c) => getTaskProgress(c, nowAt) === 100).length}/${node.children.length})`
@@ -1454,6 +1487,36 @@ export function AnchoredPopover({
 
             {node.mode === 'checklist' ? (
               <div className="trello-checklist">
+                {progressDetail.allRequiredDone &&
+                  progressDetail.optionalTotal > 0 &&
+                  (progressDetail.hasPendingOptionals ? (
+                    <div className="optional-smart-banner">
+                      <div className="optional-smart-banner-title">
+                        <Check size={12} />
+                        <span>Meta obrigatória concluída (100%)</span>
+                      </div>
+                      <div className="optional-smart-banner-sub">
+                        Ainda disponíveis se quiser ir além (+{progressDetail.optionalRemaining}):{' '}
+                        <strong>
+                          {progressDetail.pendingOptionalTitles.slice(0, 3).join(', ')}
+                          {progressDetail.pendingOptionalTitles.length > 3
+                            ? ` e +${progressDetail.pendingOptionalTitles.length - 3}`
+                            : ''}
+                        </strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="optional-smart-banner is-complete">
+                      <div className="optional-smart-banner-title">
+                        <Sparkles size={12} />
+                        <span>
+                          100% + Bônus Completo ({progressDetail.optionalDone}/
+                          {progressDetail.optionalTotal} opcionais)
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+
                 {node.children.map((child) => {
                   const cProg = getTaskProgress(child, nowAt);
                   const cDone =
@@ -1463,7 +1526,12 @@ export function AnchoredPopover({
                       ? cProg === 100
                       : child.done;
                   return (
-                    <div key={child.id} className={`trello-check-row ${cDone ? 'done' : ''}`}>
+                    <div
+                      key={child.id}
+                      className={`trello-check-row ${cDone ? 'done' : ''} ${
+                        child.optional ? 'is-optional' : ''
+                      }`}
+                    >
                       <button
                         type="button"
                         className={`trello-checkbox ${cDone ? 'checked' : ''}`}
@@ -1495,6 +1563,32 @@ export function AnchoredPopover({
                           {cProg}% · {child.children.length}
                         </span>
                       )}
+
+                      <button
+                        type="button"
+                        className={`trello-optional-btn ${child.optional ? 'active' : ''}`}
+                        onClick={() =>
+                          updateField(
+                            'children',
+                            node.children.map((c) =>
+                              c.id === child.id ? { ...c, optional: !c.optional } : c
+                            )
+                          )
+                        }
+                        title={
+                          child.optional
+                            ? 'Subtarefa opcional (bônus). Clique para tornar obrigatória.'
+                            : 'Marcar como opcional (não bloqueia 100%)'
+                        }
+                        aria-label={
+                          child.optional
+                            ? `Tornar ${child.title} obrigatória`
+                            : `Marcar ${child.title} como opcional`
+                        }
+                      >
+                        <Sparkles size={10} />
+                        <span>{child.optional ? 'Opc.' : 'Obrig.'}</span>
+                      </button>
 
                       <button
                         type="button"
@@ -1958,7 +2052,11 @@ export function AnchoredPopover({
                   {progress > 0 && progress < 100 && <div className="bar-progress-seam" />}
                 </div>
                 <span className="card-preview-name">{node.title || 'Sem título'}</span>
-                <span className="card-preview-pct tabular-nums">{progress}%</span>
+                <span className="card-preview-pct tabular-nums">
+                  {progressDetail.allRequiredDone && progressDetail.hasPendingOptionals
+                    ? `${progress}% · +${progressDetail.optionalRemaining} opt`
+                    : `${progress}%`}
+                </span>
               </div>
 
               <div className="notion-props">

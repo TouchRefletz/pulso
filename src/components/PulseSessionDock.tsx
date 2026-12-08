@@ -140,7 +140,10 @@ export function PulseSessionDock({
   const theme = COLOR_THEMES[node.color];
   const progress = getTaskProgress(node, nowAt);
   const nextSubtask = useMemo(
-    () => node.children.find((c) => getTaskProgress(c, nowAt) < 100) ?? null,
+    () =>
+      node.children.find((c) => !c.optional && getTaskProgress(c, nowAt) < 100) ??
+      node.children.find((c) => getTaskProgress(c, nowAt) < 100) ??
+      null,
     [node.children, nowAt]
   );
 
