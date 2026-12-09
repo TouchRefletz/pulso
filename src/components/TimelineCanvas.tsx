@@ -723,7 +723,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     }
     const hud = zoomHudRef.current;
     if (hud) {
-      hud.classList.remove('is-rendering');
+      hud.classList.remove('is-rendering', 'is-mode-pan');
       hud.classList.add('is-visible');
     }
   }, [clearZoomTimers]);
@@ -749,7 +749,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     const hud = zoomHudRef.current;
     if (hud) {
       hud.classList.remove('is-rendering');
-      hud.classList.add('is-visible');
+      hud.classList.add('is-visible', 'is-mode-pan');
     }
   }, []);
 
@@ -2791,7 +2791,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       zoomSettlingTimerRef.current = window.setTimeout(() => {
         zoomSettlingTimerRef.current = null;
         containerRef.current?.classList.remove('is-zoom-settling');
-      }, 110);
+      }, 210);
     }
   }, [
     camera,

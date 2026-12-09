@@ -918,6 +918,7 @@ textarea {
   left: -820px;
   right: -820px;
   pointer-events: none;
+  transition: opacity 120ms ease-out;
 }
 
 .grid-bands-stage {
@@ -930,9 +931,10 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  transition: opacity 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Horizontal Pan GPU mode: same flat high-FPS draft mode as zoom */
+/* Horizontal Pan GPU mode: container-only GPU transitions (~8 layers) */
 .timeline-scroll-area.is-pan-moving .section-rows-stage {
   opacity: 0.78;
   will-change: transform;
@@ -951,6 +953,7 @@ textarea {
 .timeline-scroll-area.is-pan-moving .grid-lines-stage,
 .timeline-scroll-area.is-pan-moving .dependencies-svg-layer {
   opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 .timeline-scroll-area.is-pan-moving .bar-sticky-inner,
@@ -972,13 +975,21 @@ textarea {
 .timeline-scroll-area.is-pan-moving .bar-pattern-fill,
 .timeline-scroll-area.is-pan-moving .detail-sub-bar {
   transition: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
+.timeline-scroll-area.is-pan-moving .bar-pattern-texture,
+.timeline-scroll-area.is-pan-moving .bar-progress-seam,
+.timeline-scroll-area.is-pan-moving .bar-cycle-pips,
+.timeline-scroll-area.is-pan-moving .bar-continuous-tail,
+.timeline-scroll-area.is-pan-moving .now-overdue-pill,
 .timeline-scroll-area.is-pan-moving .hover-create-ghost {
   display: none !important;
 }
 
-/* Active zoom preview: flat high-FPS draft mode (zero stretched words, crisp stationary section headers) */
+/* Active zoom preview: container-only GPU draft mode (zero stretched words, crisp stationary section headers) */
 .timeline-scroll-area.is-zoom-preview .section-rows-stage {
   transform-origin: 0 0;
   opacity: 0.78;
@@ -997,8 +1008,10 @@ textarea {
   will-change: transform;
 }
 
-.timeline-scroll-area.is-zoom-preview .grid-lines-stage {
+.timeline-scroll-area.is-zoom-preview .grid-lines-stage,
+.timeline-scroll-area.is-zoom-preview .dependencies-svg-layer {
   opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 .timeline-scroll-area.is-zoom-preview .bar-sticky-inner,
@@ -1029,18 +1042,59 @@ textarea {
 .timeline-scroll-area.is-zoom-preview .bar-progress-seam,
 .timeline-scroll-area.is-zoom-preview .bar-cycle-pips,
 .timeline-scroll-area.is-zoom-preview .bar-continuous-tail,
-.timeline-scroll-area.is-zoom-preview .dependencies-svg-layer,
 .timeline-scroll-area.is-zoom-preview .now-overdue-pill,
 .timeline-scroll-area.is-zoom-preview .hover-create-ghost {
   display: none !important;
 }
 
-/* Instant crisp settle without animating Gaussian blur (only suppress post-commit bar width spring) */
+@keyframes timelineStageSettleIn {
+  from {
+    opacity: 0.62;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes timelineRulerSettleIn {
+  from {
+    opacity: 0.54;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes timelineFadeSettleIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Container-only GPU Focus-Lock reveal after zoom/pan commit */
 .timeline-scroll-area.is-zoom-settling .bar-pattern-fill,
 .timeline-scroll-area.is-zoom-settling .pure-task-bar,
 .timeline-scroll-area.is-zoom-settling .future-leadin-runway,
-.timeline-scroll-area.is-zoom-settling .bar-external-label {
+.timeline-scroll-area.is-zoom-settling .bar-external-label,
+.timeline-scroll-area.is-zoom-settling .detail-sub-bar {
   transition: none !important;
+}
+
+.timeline-scroll-area.is-zoom-settling .section-rows-stage {
+  animation: timelineStageSettleIn 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.timeline-scroll-area.is-zoom-settling .ruler-days-tier,
+.timeline-scroll-area.is-zoom-settling .ruler-hours-tier {
+  animation: timelineRulerSettleIn 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.timeline-scroll-area.is-zoom-settling .grid-lines-stage,
+.timeline-scroll-area.is-zoom-settling .dependencies-svg-layer {
+  animation: timelineFadeSettleIn 200ms ease-out both;
 }
 
 .timeline-surface {
@@ -1076,6 +1130,47 @@ textarea {
   background: var(--bg-ruler-solid);
   border-bottom: 1px solid var(--hairline);
   touch-action: pan-x pan-y;
+}
+
+.ruler-sticky::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1.5px;
+  pointer-events: none;
+  z-index: 25;
+  opacity: 0;
+  transform: scaleX(0.32);
+  transform-origin: center;
+  background: linear-gradient(
+    90deg,
+    transparent 6%,
+    rgba(10, 132, 255, 0.5) 34%,
+    rgba(90, 200, 250, 0.85) 50%,
+    rgba(10, 132, 255, 0.5) 66%,
+    transparent 94%
+  );
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.timeline-scroll-area.is-zoom-preview .ruler-sticky::after {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+.timeline-scroll-area.is-pan-moving .ruler-sticky::after {
+  opacity: 1;
+  transform: scaleX(1);
+  background: linear-gradient(
+    90deg,
+    transparent 6%,
+    rgba(56, 189, 248, 0.45) 34%,
+    rgba(94, 234, 212, 0.82) 50%,
+    rgba(56, 189, 248, 0.45) 66%,
+    transparent 94%
+  );
 }
 
 .focused-context-strip {
@@ -1138,6 +1233,7 @@ textarea {
   position: relative;
   height: 32px;
   contain: layout style;
+  transition: opacity 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ruler-day-cell {
@@ -1197,6 +1293,7 @@ textarea {
   height: 22px;
   border-top: 1px solid var(--hairline);
   contain: layout style;
+  transition: opacity 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ruler-hour-tick {
@@ -1316,6 +1413,7 @@ textarea {
   overflow: visible;
   pointer-events: none;
   z-index: 3;
+  transition: opacity 110ms ease-out;
 }
 
 .hover-create-ghost {
@@ -6480,7 +6578,7 @@ textarea {
   position: absolute;
   top: 66px;
   left: 50%;
-  transform: translate3d(-50%, -6px, 0) scale(0.96);
+  transform: translate3d(-50%, -8px, 0) scale(0.93);
   z-index: 35;
   pointer-events: none;
   display: inline-flex;
@@ -6488,15 +6586,18 @@ textarea {
   gap: 8px;
   padding: 6px 12px;
   border-radius: 999px;
-  background: rgba(18, 20, 26, 0.94);
+  background: linear-gradient(180deg, rgba(28, 31, 40, 0.96) 0%, rgba(16, 18, 24, 0.95) 100%);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 26px rgba(0, 0, 0, 0.44);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 12px 30px rgba(0, 0, 0, 0.46),
+    0 0 0 1px rgba(255, 255, 255, 0.05);
   color: var(--text-primary);
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
   opacity: 0;
-  transition: opacity 110ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 230ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .timeline-zoom-hud.has-focus-strip {
@@ -6518,6 +6619,11 @@ textarea {
   animation: zoomHudPulse 1s ease-in-out infinite;
 }
 
+.timeline-zoom-hud.is-mode-pan .zoom-hud-indicator {
+  background: #38bdf8;
+  box-shadow: 0 0 9px rgba(56, 189, 248, 0.78);
+}
+
 .timeline-zoom-hud.is-rendering .zoom-hud-indicator {
   width: 11px;
   height: 11px;
@@ -6526,6 +6632,11 @@ textarea {
   border: 1.8px solid rgba(10, 132, 255, 0.25);
   border-top-color: var(--apple-blue);
   animation: zoomHudSpin 0.65s linear infinite;
+}
+
+.timeline-zoom-hud.is-mode-pan.is-rendering .zoom-hud-indicator {
+  border-color: rgba(56, 189, 248, 0.25);
+  border-top-color: #38bdf8;
 }
 
 .zoom-hud-title {
@@ -6543,9 +6654,9 @@ textarea {
 }
 
 :root[data-theme='light'] .timeline-zoom-hud {
-  background: rgba(255, 255, 255, 0.9);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(246, 248, 252, 0.94) 100%);
   border-color: rgba(15, 23, 42, 0.12);
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 :root[data-theme='light'] .zoom-hud-meta {
@@ -6567,5 +6678,22 @@ textarea {
 @keyframes zoomHudSpin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .section-rows-stage,
+  .ruler-days-tier,
+  .ruler-hours-tier,
+  .grid-lines-stage,
+  .dependencies-svg-layer,
+  .ruler-sticky::after,
+  .timeline-zoom-hud {
+    transition-duration: 0.01ms !important;
+  }
+
+  .timeline-scroll-area.is-zoom-settling * {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
   }
 }
