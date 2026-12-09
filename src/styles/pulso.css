@@ -2,6 +2,7 @@
 [data-theme='obsidian'] {
   --bg-canvas: #08090d;
   --bg-chrome: rgba(14, 15, 21, 0.86);
+  --bg-ruler-solid: #0e0f15;
   --bg-card: rgba(21, 23, 31, 0.96);
   --bg-elevated: rgba(28, 31, 42, 0.96);
   --hairline: rgba(255, 255, 255, 0.08);
@@ -25,6 +26,7 @@
 [data-theme='graphite'] {
   --bg-canvas: #13151a;
   --bg-chrome: rgba(22, 24, 30, 0.88);
+  --bg-ruler-solid: #16181e;
   --bg-card: rgba(30, 33, 40, 0.97);
   --bg-elevated: rgba(40, 44, 54, 0.98);
   --hairline: rgba(255, 255, 255, 0.09);
@@ -37,6 +39,7 @@
 [data-theme='oled'] {
   --bg-canvas: #000000;
   --bg-chrome: rgba(6, 6, 8, 0.9);
+  --bg-ruler-solid: #060608;
   --bg-card: rgba(14, 14, 18, 0.98);
   --bg-elevated: rgba(22, 22, 28, 0.98);
   --hairline: rgba(255, 255, 255, 0.08);
@@ -49,6 +52,7 @@
 [data-theme='light'] {
   --bg-canvas: #f4f4f6;
   --bg-chrome: rgba(248, 248, 250, 0.88);
+  --bg-ruler-solid: #f8f8fa;
   --bg-card: rgba(255, 255, 255, 0.97);
   --bg-elevated: rgba(242, 242, 246, 0.98);
   --hairline: rgba(15, 23, 42, 0.09);
@@ -907,14 +911,51 @@ textarea {
   cursor: grabbing !important;
 }
 
+.grid-lines-stage {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -440px;
+  right: -440px;
+  pointer-events: none;
+}
+
 .grid-bands-stage {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
 
-/* Active zoom preview: flat high-FPS draft mode (zero CSS filter:blur to prevent multi-megapixel Gaussian stalls) */
-.timeline-scroll-area.is-zoom-preview .lanes-stack {
+.section-rows-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Horizontal Pan GPU mode: move pre-rendered overscan layers at 60fps with zero React/layout work */
+.timeline-scroll-area.is-pan-moving .ruler-days-tier,
+.timeline-scroll-area.is-pan-moving .ruler-hours-tier,
+.timeline-scroll-area.is-pan-moving .grid-lines-stage,
+.timeline-scroll-area.is-pan-moving .grid-bands-stage,
+.timeline-scroll-area.is-pan-moving .section-rows-stage,
+.timeline-scroll-area.is-pan-moving .dependencies-svg-layer {
+  will-change: transform;
+}
+
+.timeline-scroll-area.is-pan-moving .pure-task-bar,
+.timeline-scroll-area.is-pan-moving .future-leadin-runway,
+.timeline-scroll-area.is-pan-moving .bar-external-label,
+.timeline-scroll-area.is-pan-moving .bar-pattern-fill,
+.timeline-scroll-area.is-pan-moving .detail-sub-bar {
+  transition: none !important;
+}
+
+.timeline-scroll-area.is-pan-moving .hover-create-ghost {
+  display: none !important;
+}
+
+/* Active zoom preview: flat high-FPS draft mode (zero stretched words, crisp stationary section headers) */
+.timeline-scroll-area.is-zoom-preview .section-rows-stage {
   transform-origin: 0 0;
   opacity: 0.78;
   will-change: transform;
@@ -932,8 +973,21 @@ textarea {
   will-change: transform;
 }
 
-.timeline-scroll-area.is-zoom-preview .grid-backdrop {
-  background-image: none !important;
+.timeline-scroll-area.is-zoom-preview .grid-lines-stage {
+  opacity: 0 !important;
+}
+
+.timeline-scroll-area.is-zoom-preview .bar-sticky-inner,
+.timeline-scroll-area.is-zoom-preview .bar-external-label,
+.timeline-scroll-area.is-zoom-preview .milestone-label,
+.timeline-scroll-area.is-zoom-preview .future-leadin-sticky,
+.timeline-scroll-area.is-zoom-preview .detail-sub-bar > *,
+.timeline-scroll-area.is-zoom-preview .detail-sub-title,
+.timeline-scroll-area.is-zoom-preview .detail-sub-meta,
+.timeline-scroll-area.is-zoom-preview .ruler-day-full,
+.timeline-scroll-area.is-zoom-preview .ruler-day-compact,
+.timeline-scroll-area.is-zoom-preview .ruler-hour-tick span {
+  opacity: 0 !important;
 }
 
 .timeline-scroll-area.is-zoom-preview .pure-task-bar,
@@ -995,7 +1049,7 @@ textarea {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: var(--bg-chrome);
+  background: var(--bg-ruler-solid);
   border-bottom: 1px solid var(--hairline);
   touch-action: pan-x pan-y;
 }
@@ -1138,7 +1192,7 @@ textarea {
 .now-ruler-capsule {
   position: absolute;
   left: 0;
-  bottom: 3px;
+  bottom: 5px;
   padding: 2px 7px;
   border-radius: 999px;
   background: var(--apple-red);
@@ -1149,6 +1203,10 @@ textarea {
   box-shadow: 0 2px 10px rgba(255, 69, 58, 0.55);
   z-index: 25;
   pointer-events: none;
+}
+
+.now-ruler-capsule.has-hours-tier {
+  bottom: 25px;
 }
 
 /* Timeline Body & Layers */
@@ -1231,6 +1289,7 @@ textarea {
   position: absolute;
   top: 0;
   left: 0;
+  overflow: visible;
   pointer-events: none;
   z-index: 3;
 }
@@ -1840,10 +1899,14 @@ textarea {
 }
 
 .milestone-label {
+  display: inline-block;
+  vertical-align: middle;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bar-external-label {
