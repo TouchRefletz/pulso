@@ -915,8 +915,8 @@ textarea {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -440px;
-  right: -440px;
+  left: -820px;
+  right: -820px;
   pointer-events: none;
 }
 
@@ -932,14 +932,38 @@ textarea {
   gap: 10px;
 }
 
-/* Horizontal Pan GPU mode: move pre-rendered overscan layers at 60fps with zero React/layout work */
-.timeline-scroll-area.is-pan-moving .ruler-days-tier,
-.timeline-scroll-area.is-pan-moving .ruler-hours-tier,
-.timeline-scroll-area.is-pan-moving .grid-lines-stage,
-.timeline-scroll-area.is-pan-moving .grid-bands-stage,
-.timeline-scroll-area.is-pan-moving .section-rows-stage,
-.timeline-scroll-area.is-pan-moving .dependencies-svg-layer {
+/* Horizontal Pan GPU mode: same flat high-FPS draft mode as zoom */
+.timeline-scroll-area.is-pan-moving .section-rows-stage {
+  opacity: 0.78;
   will-change: transform;
+}
+
+.timeline-scroll-area.is-pan-moving .ruler-days-tier,
+.timeline-scroll-area.is-pan-moving .ruler-hours-tier {
+  opacity: 0.68;
+  will-change: transform;
+}
+
+.timeline-scroll-area.is-pan-moving .grid-bands-stage {
+  will-change: transform;
+}
+
+.timeline-scroll-area.is-pan-moving .grid-lines-stage,
+.timeline-scroll-area.is-pan-moving .dependencies-svg-layer {
+  opacity: 0 !important;
+}
+
+.timeline-scroll-area.is-pan-moving .bar-sticky-inner,
+.timeline-scroll-area.is-pan-moving .bar-external-label,
+.timeline-scroll-area.is-pan-moving .milestone-label,
+.timeline-scroll-area.is-pan-moving .future-leadin-sticky,
+.timeline-scroll-area.is-pan-moving .detail-sub-bar > *,
+.timeline-scroll-area.is-pan-moving .detail-sub-title,
+.timeline-scroll-area.is-pan-moving .detail-sub-meta,
+.timeline-scroll-area.is-pan-moving .ruler-day-full,
+.timeline-scroll-area.is-pan-moving .ruler-day-compact,
+.timeline-scroll-area.is-pan-moving .ruler-hour-tick span {
+  opacity: 0 !important;
 }
 
 .timeline-scroll-area.is-pan-moving .pure-task-bar,

@@ -143,9 +143,9 @@ const HOLD_TRIGGER_MS = 450;
 const HATCH_PATTERN_PERIOD_PX = 12 * Math.SQRT2; // 16.9705627px for 12px -45deg stripes
 const PACK_REF_PX_PER_HOUR = 8;
 const LEAD_IN_MAX_MINUTES = 7 * 24 * 60;
-const PAN_OVERSCAN_PX = 380;
-const PAN_REBASE_PX = 320;
-const GRID_LINES_OVERFLOW_PX = 440;
+const PAN_OVERSCAN_PX = 760;
+const PAN_REBASE_PX = 680;
+const GRID_LINES_OVERFLOW_PX = 820;
 
 const tx3d = (x: number): string => `translate3d(${x.toFixed(2)}px, 0, 0)`;
 
@@ -660,10 +660,6 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       for (const el of sectionRowsStageRefs.current.values()) {
         el.style.transform = tf;
       }
-      if (mode === 'pan') {
-        if (gridLinesRef.current) gridLinesRef.current.style.transform = tf;
-        if (depsSvgRef.current) depsSvgRef.current.style.transform = tf;
-      }
 
       const liveNowLeftPx = ((nowMsRef.current - liveCam.viewStartMs) / 3600000) * liveCam.pxPerHour;
       const nowVisible = liveNowLeftPx >= -40 && liveNowLeftPx <= vw + 40;
@@ -681,22 +677,22 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       }
       lastNowVisibleRef.current = nowVisible;
 
-      if (mode === 'zoom') {
-        const scaleLabel = getZoomScaleLabel(liveCam.pxPerHour);
-        const spanLabel = formatVisibleSpanLabel(vw, liveCam.pxPerHour);
-        const nextTitle = isRenderingLabel
-          ? 'Renderizando…'
-          : `Ajustando escala · ${scaleLabel}`;
-        const nextMeta = isRenderingLabel ? `${scaleLabel} · ${spanLabel}` : spanLabel;
+      const scaleLabel = getZoomScaleLabel(liveCam.pxPerHour);
+      const spanLabel = formatVisibleSpanLabel(vw, liveCam.pxPerHour);
+      const nextTitle = isRenderingLabel
+        ? 'Renderizando…'
+        : mode === 'zoom'
+          ? `Ajustando escala · ${scaleLabel}`
+          : `Navegando · ${scaleLabel}`;
+      const nextMeta = isRenderingLabel ? `${scaleLabel} · ${spanLabel}` : spanLabel;
 
-        if (zoomHudTitleRef.current && lastHudTitleRef.current !== nextTitle) {
-          lastHudTitleRef.current = nextTitle;
-          zoomHudTitleRef.current.textContent = nextTitle;
-        }
-        if (zoomHudMetaRef.current && lastHudMetaRef.current !== nextMeta) {
-          lastHudMetaRef.current = nextMeta;
-          zoomHudMetaRef.current.textContent = nextMeta;
-        }
+      if (zoomHudTitleRef.current && lastHudTitleRef.current !== nextTitle) {
+        lastHudTitleRef.current = nextTitle;
+        zoomHudTitleRef.current.textContent = nextTitle;
+      }
+      if (zoomHudMetaRef.current && lastHudMetaRef.current !== nextMeta) {
+        lastHudMetaRef.current = nextMeta;
+        zoomHudMetaRef.current.textContent = nextMeta;
       }
 
       const needsRebase =
@@ -749,6 +745,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     if (container) {
       container.classList.remove('is-zoom-settling');
       container.classList.add('is-pan-moving');
+    }
+    const hud = zoomHudRef.current;
+    if (hud) {
+      hud.classList.remove('is-rendering');
+      hud.classList.add('is-visible');
     }
   }, []);
 
