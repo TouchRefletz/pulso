@@ -83,16 +83,114 @@ function setNodeCompletedDate(node: TaskNode, day: string, checked: boolean): Ta
   };
 }
 
+function weekStartIso(dateIso: string, weekStartDay: 0 | 1): string {
+  const d = parseLocalISODate(dateIso.slice(0, 10));
+  const diff = weekStartDay === 1 ? (d.getDay() + 6) % 7 : d.getDay();
+  d.setDate(d.getDate() - diff);
+  return toLocalISODate(d);
+}
+
+export function isSameIsoWeek(aIso: string, bIso: string): boolean {
+  return weekStartIso(aIso, 1) === weekStartIso(bIso, 1);
+}
+
+export function isSameSunSatWeek(aIso: string, bIso: string): boolean {
+  return weekStartIso(aIso, 0) === weekStartIso(bIso, 0);
+}
+
+export function formatShortWeekdayWithDate(dateIso: string): string {
+  const d = parseLocalISODate(dateIso.slice(0, 10));
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  return `${WEEKDAY_LABELS[d.getDay()]} ${dd}/${mm}`;
+}
+
+export function getNextCalendarScheduledDate(node: TaskNode, afterDateIso: string): string | null {
+  const baseDay = afterDateIso.slice(0, 10);
+  let cursor = addDays(`${baseDay}T00:00`, 1).slice(0, 10);
+  for (let i = 0; i < 120; i++) {
+    if (isDateScheduledForRecurrence(cursor, node.startAt, node.recurrence)) {
+      return cursor;
+    }
+    cursor = addDays(`${cursor}T00:00`, 1).slice(0, 10);
+  }
+  return null;
+}
+
+export function getNextScheduledDate(node: TaskNode, afterDateIso: string): string | null {
+  const baseDay = afterDateIso.slice(0, 10);
+  const completed = new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
+  const rest = new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
+  let cursor = addDays(`${baseDay}T00:00`, 1).slice(0, 10);
+  for (let i = 0; i < 120; i++) {
+    if (
+      isDateScheduledForRecurrence(cursor, node.startAt, node.recurrence) &&
+      !completed.has(cursor) &&
+      !rest.has(cursor)
+    ) {
+      return cursor;
+    }
+    cursor = addDays(`${cursor}T00:00`, 1).slice(0, 10);
+  }
+  return null;
+}
+
+export function resolveEffectiveCycleDate(
+  node: TaskNode,
+  dateIso: string
+): { targetDate: string; isAdvanced: boolean } {
+  const day = dateIso.slice(0, 10);
+  const rule = node.recurrence ?? { freq: 'daily' };
+  if (isDateScheduledForRecurrence(day, node.startAt, rule)) {
+    return { targetDate: day, isAdvanced: false };
+  }
+  const nextCalendar = getNextCalendarScheduledDate(node, day);
+  if (!nextCalendar) {
+    return { targetDate: day, isAdvanced: false };
+  }
+  if (rule.freq === 'weekly_days') {
+    if (isSameIsoWeek(day, nextCalendar) || isSameSunSatWeek(day, nextCalendar)) {
+      return { targetDate: nextCalendar, isAdvanced: true };
+    }
+  } else if (rule.freq === 'interval') {
+    const interval = Math.max(1, rule.interval ?? 2);
+    const diffDays = Math.round(
+      (parseLocalISODate(nextCalendar).getTime() - parseLocalISODate(day).getTime()) / 86400000
+    );
+    if (
+      interval >= 2 &&
+      diffDays > 0 &&
+      diffDays < interval &&
+      (isSameIsoWeek(day, nextCalendar) || isSameSunSatWeek(day, nextCalendar))
+    ) {
+      return { targetDate: nextCalendar, isAdvanced: true };
+    }
+  } else if (rule.freq === 'monthly') {
+    if (nextCalendar.slice(0, 7) === day.slice(0, 7)) {
+      return { targetDate: nextCalendar, isAdvanced: true };
+    }
+  }
+  return { targetDate: day, isAdvanced: false };
+}
+
 export function toggleContinuousChildCheckin(
   parent: TaskNode,
   childId: string,
   dateIso: string
 ): TaskNode {
-  const day = dateIso.slice(0, 10);
+  const today = dateIso.slice(0, 10);
+  const { targetDate: day, isAdvanced } = resolveEffectiveCycleDate(parent, dateIso);
   const nextChildren = parent.children.map((c) => {
     if (c.id !== childId) return c;
-    const wasDone = isContinuousChildDoneOnDate(c, day);
-    return setNodeCompletedDate(c, day, !wasDone);
+    const wasDone =
+      isContinuousChildDoneOnDate(c, day) ||
+      (isAdvanced && isContinuousChildDoneOnDate(c, today));
+    const nextDone = !wasDone;
+    let updated = setNodeCompletedDate(c, day, nextDone);
+    if (isAdvanced && today !== day) {
+      updated = setNodeCompletedDate(updated, today, false);
+    }
+    return updated;
   });
 
   const allChildrenDone =
@@ -103,8 +201,15 @@ export function toggleContinuousChildCheckin(
   if (allChildrenDone) {
     parentCompleted.add(day);
     parentRest.delete(day);
+    if (isAdvanced && today !== day) {
+      parentCompleted.delete(today);
+      parentRest.delete(today);
+    }
   } else {
     parentCompleted.delete(day);
+    if (isAdvanced && today !== day) {
+      parentCompleted.delete(today);
+    }
   }
 
   return {
@@ -137,15 +242,80 @@ export function toggleCycleCheckin(node: TaskNode, dateIso: string): TaskNode {
   };
 }
 
+export function toggleCurrentCycleCheckin(node: TaskNode, nowAt: string): TaskNode {
+  const today = nowAt.slice(0, 10);
+  const { targetDate, isAdvanced } = resolveEffectiveCycleDate(node, nowAt);
+  const completed = new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
+  const rest = new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
+  const wasDone = completed.has(targetDate) || (isAdvanced && completed.has(today));
+  const checking = !wasDone;
+
+  if (checking) {
+    completed.add(targetDate);
+    rest.delete(targetDate);
+    if (isAdvanced && today !== targetDate) {
+      completed.delete(today);
+      rest.delete(today);
+    }
+  } else {
+    completed.delete(targetDate);
+    if (isAdvanced && today !== targetDate) {
+      completed.delete(today);
+    }
+  }
+
+  return {
+    ...node,
+    completedDates: Array.from(completed).sort(),
+    restDates: Array.from(rest).sort(),
+    children:
+      node.children.length > 0
+        ? node.children.map((c) => {
+            let updated = setNodeCompletedDate(c, targetDate, checking);
+            if (isAdvanced && today !== targetDate) {
+              updated = setNodeCompletedDate(updated, today, false);
+            }
+            return updated;
+          })
+        : node.children,
+  };
+}
+
 export function toggleRestDate(node: TaskNode, dateIso: string): TaskNode {
   const day = dateIso.slice(0, 10);
-  const rest = new Set(node.restDates ?? []);
-  const completed = new Set(node.completedDates ?? []);
+  const rest = new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
+  const completed = new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
   if (rest.has(day)) {
     rest.delete(day);
   } else {
     rest.add(day);
     completed.delete(day);
+  }
+  return {
+    ...node,
+    restDates: Array.from(rest).sort(),
+    completedDates: Array.from(completed).sort(),
+  };
+}
+
+export function toggleCurrentCycleRestDate(node: TaskNode, nowAt: string): TaskNode {
+  const today = nowAt.slice(0, 10);
+  const { targetDate, isAdvanced } = resolveEffectiveCycleDate(node, nowAt);
+  const rest = new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
+  const completed = new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
+  const wasRest = rest.has(targetDate) || (isAdvanced && rest.has(today));
+  if (wasRest) {
+    rest.delete(targetDate);
+    if (isAdvanced && today !== targetDate) {
+      rest.delete(today);
+    }
+  } else {
+    rest.add(targetDate);
+    completed.delete(targetDate);
+    if (isAdvanced && today !== targetDate) {
+      rest.delete(today);
+      completed.delete(today);
+    }
   }
   return {
     ...node,
@@ -246,8 +416,9 @@ export function computeStreakStats(node: TaskNode, todayIso: string): StreakStat
       : Math.round((doneCount / scheduledCount) * 100);
 
   const upcomingDoneCount = Array.from(completedSet).filter((d) => d > today).length;
-  if (currentStreak === 0 && upcomingDoneCount > 0) {
-    currentStreak = upcomingDoneCount;
+  const todayCell = last90Days[last90Days.length - 1];
+  if (upcomingDoneCount > 0 && todayCell?.state !== 'missed') {
+    currentStreak += upcomingDoneCount;
   }
 
   return {
@@ -284,15 +455,29 @@ export function getContinuousCycleRange(node: TaskNode, nowAt: string): {
   isDueToday: boolean;
   isDoneToday: boolean;
   isRestToday: boolean;
+  targetCycleDate: string;
+  isAdvancedCycle: boolean;
+  isDoneForCycle: boolean;
+  isRestForCycle: boolean;
 } {
   const today = nowAt.slice(0, 10);
   const completed = new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
   const rest = new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
   const isDueToday = isDateScheduledForRecurrence(today, node.startAt, node.recurrence);
+  const { targetDate: targetCycleDate, isAdvanced: isAdvancedCycle } = resolveEffectiveCycleDate(
+    node,
+    nowAt
+  );
+  const isDoneForCycle = completed.has(targetCycleDate);
+  const isRestForCycle = rest.has(targetCycleDate);
   return {
     isDueToday,
-    isDoneToday: completed.has(today),
-    isRestToday: rest.has(today),
+    isDoneToday: completed.has(today) || (isAdvancedCycle && isDoneForCycle),
+    isRestToday: rest.has(today) || (isAdvancedCycle && isRestForCycle),
+    targetCycleDate,
+    isAdvancedCycle,
+    isDoneForCycle,
+    isRestForCycle,
   };
 }
 
@@ -304,7 +489,7 @@ export function computeContinuousProgress(node: TaskNode, nowAt: string): number
   }
   const stats = computeStreakStats(node, nowAt);
   // Blend 30d consistency with active cycle completion
-  const todayDone = (node.completedDates ?? []).includes(nowAt.slice(0, 10));
+  const todayDone = getContinuousCycleRange(node, nowAt).isDoneToday;
   if (stats.totalCheckins === 0 && !todayDone) return 0;
   return Math.max(todayDone ? 15 : 0, stats.consistency30d);
 }
@@ -312,18 +497,6 @@ export function computeContinuousProgress(node: TaskNode, nowAt: string): number
 export function formatShortWeekday(dateIso: string): string {
   const d = parseLocalISODate(dateIso.slice(0, 10));
   return WEEKDAY_LABELS[d.getDay()];
-}
-
-export function getNextScheduledDate(node: TaskNode, afterDateIso: string): string | null {
-  const baseDay = afterDateIso.slice(0, 10);
-  let cursor = addDays(`${baseDay}T00:00`, 1).slice(0, 10);
-  for (let i = 0; i < 65; i++) {
-    if (isDateScheduledForRecurrence(cursor, node.startAt, node.recurrence)) {
-      return cursor;
-    }
-    cursor = addDays(`${cursor}T00:00`, 1).slice(0, 10);
-  }
-  return null;
 }
 
 const SHORT_MONTHS_PT = [
@@ -422,7 +595,7 @@ export function getHabitCycleStrip(
     const future = allDates.filter((d) => d > today).slice(0, 8 - pastOrToday.length);
     const picked = [...pastOrToday, ...future].slice(0, 8);
     if (picked.length === 0 && future.length === 0) {
-      const next = getNextScheduledDate(node, today);
+      const next = getNextCalendarScheduledDate(node, today);
       if (next) picked.push(next);
     }
 
@@ -481,8 +654,10 @@ export function getContinuousTimelineProgressSegments(
     new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)))
   ).sort();
 
-  const isDoneToday = completedDates.includes(todayIso);
-  const pastOrTodayCompleted = completedDates.filter((d) => d <= todayIso);
+  const { targetDate } = resolveEffectiveCycleDate(node, nowAt);
+  const effectiveCutoff = targetDate > todayIso ? targetDate : todayIso;
+  const isDoneToday = completedDates.includes(todayIso) || completedDates.includes(targetDate);
+  const pastOrTodayCompleted = completedDates.filter((d) => d <= effectiveCutoff);
   const lastDoneDate =
     pastOrTodayCompleted.length > 0
       ? pastOrTodayCompleted[pastOrTodayCompleted.length - 1]
@@ -512,7 +687,7 @@ export function getContinuousTimelineProgressSegments(
 
     if (node.mode === 'checklist' && node.children.length > 0) {
       const doneTodayCount = node.children.filter((c) =>
-        isContinuousChildDoneOnDate(c, nowAt)
+        isContinuousChildDoneOnDate(c, targetDate)
       ).length;
       todayProgressRatio = doneTodayCount / node.children.length;
     } else if (node.mode === 'numeric') {

@@ -7,8 +7,9 @@ import {
   getContinuousCycleRange,
   getHabitCycleStrip,
   getNextScheduledDate,
+  toggleCurrentCycleCheckin,
+  toggleCurrentCycleRestDate,
   toggleCycleCheckin,
-  toggleRestDate,
 } from '../../utils/recurrence';
 
 interface HabitsViewProps {
@@ -115,16 +116,22 @@ export function HabitsView({
                               ? { backgroundColor: theme.swatch, borderColor: theme.swatch, color: '#fff' }
                               : undefined
                           }
-                          onClick={() => onUpdateNode(toggleCycleCheckin(node, nowAt))}
+                          onClick={() => onUpdateNode(toggleCurrentCycleCheckin(node, nowAt))}
                         >
                           <Check size={12} />
-                          <span>{todayState.isDoneToday ? 'Feito hoje' : 'Check-in'}</span>
+                          <span>
+                            {todayState.isDoneToday
+                              ? todayState.isAdvancedCycle && todayState.isDoneForCycle
+                                ? `Feito (${formatShortDayMonth(todayState.targetCycleDate)})`
+                                : 'Feito hoje'
+                              : 'Check-in'}
+                          </span>
                         </button>
 
                         <button
                           type="button"
                           className={`cycle-rest-btn ${todayState.isRestToday ? 'active' : ''}`}
-                          onClick={() => onUpdateNode(toggleRestDate(node, nowAt))}
+                          onClick={() => onUpdateNode(toggleCurrentCycleRestDate(node, nowAt))}
                           title="Dia de folga sem quebrar streak"
                         >
                           <Coffee size={11} />
@@ -134,8 +141,14 @@ export function HabitsView({
                       <button
                         type="button"
                         className="cycle-upcoming-pill tabular-nums"
-                        title="Não vence hoje. Clique para registrar adiantado se já concluiu."
-                        onClick={() => onUpdateNode(toggleCycleCheckin(node, nowAt))}
+                        title={
+                          todayState.isAdvancedCycle
+                            ? `Não vence hoje. Clique para registrar o ciclo de ${formatShortDayMonth(
+                                todayState.targetCycleDate
+                              )} como concluído adiantado.`
+                            : 'Não vence hoje. Clique para registrar adiantado se já concluiu.'
+                        }
+                        onClick={() => onUpdateNode(toggleCurrentCycleCheckin(node, nowAt))}
                       >
                         <CalendarClock size={12} />
                         <span>{nextIso ? `Próx: ${formatShortDayMonth(nextIso)}` : 'Em pausa'}</span>

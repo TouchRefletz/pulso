@@ -72,6 +72,8 @@ import {
   getContinuousTimelineProgressSegments,
   getScheduledDatesInRange,
   isContinuousChildDoneOnDate,
+  resolveEffectiveCycleDate,
+  toggleCurrentCycleCheckin,
   toggleCycleCheckin,
 } from '../utils/recurrence';
 import { detectHourConflicts } from '../utils/tree';
@@ -1683,8 +1685,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         continuousSegmentsMs,
         countdownLabel: formatCountdownHuman(nowAt, node.startAt),
         shortScheduleLabel: formatEventShortSchedule(node.startAt, nowAt),
-        completedSet: new Set(node.completedDates ?? []),
-        restSet: new Set(node.restDates ?? []),
+        completedSet: new Set((node.completedDates ?? []).map((d) => d.slice(0, 10))),
+        restSet: new Set((node.restDates ?? []).map((d) => d.slice(0, 10))),
         isFutureCandidate:
           !focusedTask &&
           node.kind === 'deadline' &&
@@ -1898,6 +1900,9 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   ): React.ReactNode => {
     const theme = COLOR_THEMES[parentNode.color];
     const isContinuousParent = parentNode.kind === 'continuous';
+    const parentCycleDate = isContinuousParent
+      ? resolveEffectiveCycleDate(parentNode, nowAt).targetDate
+      : nowAt;
 
     let continuousCycleLeftPx = 0;
     let continuousCycleSlotStart = '';
@@ -2087,7 +2092,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                 const childProgress = getTaskProgress(child, nowAt);
                 const childHasChildren = child.children.length > 0;
                 const childDoneVisual = isContinuousParent
-                  ? isContinuousChildDoneOnDate(child, nowAt)
+                  ? isContinuousChildDoneOnDate(child, parentCycleDate)
                   : childHasChildren
                   ? childProgress === 100
                   : child.done;
@@ -3015,8 +3020,10 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                     : [];
                                 const completedSet = pre
                                   ? pre.completedSet
-                                  : new Set(node.completedDates ?? []);
-                                const restSet = pre ? pre.restSet : new Set(node.restDates ?? []);
+                                  : new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
+                                const restSet = pre
+                                  ? pre.restSet
+                                  : new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
 
                                 const showExtraMeta = widthPx >= 185;
                                 const leadRenderLeft = hasFutureLeadIn
@@ -3576,11 +3583,15 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                                 onPointerDown={(e) => e.stopPropagation()}
                                                 onClick={(e) => {
                                                   e.stopPropagation();
-                                                  onUpdateNode(toggleCycleCheckin(node, nowAt));
+                                                  onUpdateNode(toggleCurrentCycleCheckin(node, nowAt));
                                                 }}
                                               >
                                                 <Check size={10} />
-                                                <span>{cycleUrgency.state === 'done_today' ? 'Feito hoje' : 'Hoje'}</span>
+                                                <span>
+                                                  {cycleUrgency.state === 'done_today'
+                                                    ? cycleUrgency.doneAdvancedLabel ?? 'Feito hoje'
+                                                    : 'Hoje'}
+                                                </span>
                                               </button>
                                             ) : (
                                               <span className="bar-cycle-muted-chip" title={cycleUrgency.label}>

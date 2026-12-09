@@ -36,7 +36,7 @@ import {
   toLocalISODate,
 } from './utils/time';
 import { COLOR_THEMES, getTaskProgress, isTaskOverdue, sortTasksList } from './utils/models';
-import { toggleContinuousChildCheckin } from './utils/recurrence';
+import { getContinuousCycleRange, toggleContinuousChildCheckin } from './utils/recurrence';
 import {
   addChildToNode,
   cascadeDependentNodes,
@@ -479,6 +479,8 @@ export default function App() {
           }
           if (t.kind === 'continuous') {
             if (t.reminder.firedAt?.slice(0, 10) === todayDate) return t;
+            const cycle = getContinuousCycleRange(t, currentIso);
+            if (!cycle.isDueToday || cycle.isDoneToday || cycle.isRestToday) return t;
             const timePart = t.dailyTime || t.startAt.slice(11, 16) || '09:00';
             const targetIso = `${todayDate}T${timePart}`;
             const targetMs =

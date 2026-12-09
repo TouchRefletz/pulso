@@ -12,10 +12,11 @@ import { diffHours, nowLocalDateTime, parseLocalDateTime, toLocalDateTime } from
 import {
   computeContinuousProgress,
   computeStreakStats,
-  formatShortWeekday,
+  formatShortWeekdayWithDate,
   getContinuousCycleRange,
   getNextScheduledDate,
   isContinuousChildDoneOnDate,
+  resolveEffectiveCycleDate,
 } from './recurrence';
 
 export interface ColorThemeSpec {
@@ -333,16 +334,17 @@ export function getTaskProgressDetail(
 
   if (node.kind === 'continuous') {
     if (node.mode === 'checklist' && node.children.length > 0) {
+      const cycleDate = resolveEffectiveCycleDate(node, nowAt).targetDate;
       const required = node.children.filter((c) => !c.optional);
       const optional = node.children.filter((c) => c.optional);
-      const reqDone = required.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length;
-      const optPending = optional.filter((c) => !isContinuousChildDoneOnDate(c, nowAt));
+      const reqDone = required.filter((c) => isContinuousChildDoneOnDate(c, cycleDate)).length;
+      const optPending = optional.filter((c) => !isContinuousChildDoneOnDate(c, cycleDate));
       const optDone = optional.length - optPending.length;
       const effectiveList = required.length > 0 ? required : node.children;
       const effectiveDone =
         required.length > 0
           ? reqDone
-          : node.children.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length;
+          : node.children.filter((c) => isContinuousChildDoneOnDate(c, cycleDate)).length;
       const progress = Math.round((effectiveDone / effectiveList.length) * 100);
       return {
         progress,
@@ -461,6 +463,8 @@ export interface ContinuousCycleUrgency {
   cycleRatio: number; // 0..1
   label: string;
   nextCycleLabel: string | null;
+  doneAdvancedLabel?: string | null;
+  targetCycleDate?: string;
 }
 
 export function getContinuousCycleUrgency(
@@ -469,15 +473,33 @@ export function getContinuousCycleUrgency(
 ): ContinuousCycleUrgency {
   const cycle = getContinuousCycleRange(node, nowAt);
   const nextIso = getNextScheduledDate(node, nowAt);
-  const nextCycleLabel = nextIso ? formatShortWeekday(nextIso) : null;
+  const nextCycleLabel = nextIso ? formatShortWeekdayWithDate(nextIso) : null;
 
   if (cycle.isDoneToday) {
+    if (cycle.isAdvancedCycle && cycle.isDoneForCycle) {
+      const doneCycleLabel = formatShortWeekdayWithDate(cycle.targetCycleDate);
+      return {
+        state: 'done_today',
+        urgency: 0.08,
+        cycleRatio: 1,
+        label: nextCycleLabel
+          ? `Ciclo de ${doneCycleLabel} concluído adiantado · próximo: ${nextCycleLabel}`
+          : `Ciclo de ${doneCycleLabel} concluído adiantado`,
+        nextCycleLabel,
+        doneAdvancedLabel: `Feito (${doneCycleLabel})`,
+        targetCycleDate: cycle.targetCycleDate,
+      };
+    }
     return {
       state: 'done_today',
       urgency: 0.08,
       cycleRatio: 1,
-      label: 'Feito hoje · prioridade zerada até o próximo ciclo',
+      label: nextCycleLabel
+        ? `Feito hoje · próximo ciclo: ${nextCycleLabel}`
+        : 'Feito hoje · prioridade zerada até o próximo ciclo',
       nextCycleLabel,
+      doneAdvancedLabel: null,
+      targetCycleDate: cycle.targetCycleDate,
     };
   }
 
@@ -486,8 +508,12 @@ export function getContinuousCycleUrgency(
       state: 'rest_today',
       urgency: 0.06,
       cycleRatio: 1,
-      label: 'Dia de folga · prioridade pausada (streak salvo)',
+      label:
+        cycle.isAdvancedCycle && cycle.isRestForCycle
+          ? `Ciclo de ${formatShortWeekdayWithDate(cycle.targetCycleDate)} em folga · streak salvo`
+          : 'Dia de folga · prioridade pausada (streak salvo)',
       nextCycleLabel,
+      targetCycleDate: cycle.targetCycleDate,
     };
   }
 
@@ -500,6 +526,7 @@ export function getContinuousCycleUrgency(
         ? `Não repete hoje · próximo ciclo: ${nextCycleLabel}`
         : 'Fora do ciclo de hoje',
       nextCycleLabel,
+      targetCycleDate: cycle.targetCycleDate,
     };
   }
 
@@ -536,6 +563,7 @@ export function getContinuousCycleUrgency(
         ? `Urgência de hoje: ${pct}% · ${streak}d de streak em jogo`
         : `Urgência de hoje: ${pct}% (sobe ao longo do ciclo)`,
     nextCycleLabel,
+    targetCycleDate: cycle.targetCycleDate,
   };
 }
 

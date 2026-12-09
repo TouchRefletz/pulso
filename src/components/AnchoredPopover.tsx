@@ -65,10 +65,11 @@ import {
 import {
   computeStreakStats,
   formatRecurrenceLabel,
+  formatShortWeekdayWithDate,
   getContinuousCycleRange,
   isContinuousChildDoneOnDate,
-  toggleCycleCheckin,
-  toggleRestDate,
+  toggleCurrentCycleCheckin,
+  toggleCurrentCycleRestDate,
 } from '../utils/recurrence';
 import { parseMarkdownLite, toggleMarkdownCheckLine } from '../utils/markdownLite';
 import {
@@ -826,15 +827,30 @@ export function AnchoredPopover({
                         ? { backgroundColor: theme.swatch, borderColor: theme.swatch, color: '#fff' }
                         : undefined
                     }
-                    onClick={() => onUpdate(toggleCycleCheckin(node, nowAt))}
+                    title={
+                      cycleToday.isAdvancedCycle
+                        ? cycleToday.isDoneForCycle
+                          ? `Ciclo de ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)} concluído adiantado. Clique para desfazer.`
+                          : `Marcar o ciclo de ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)} como concluído adiantado`
+                        : undefined
+                    }
+                    onClick={() => onUpdate(toggleCurrentCycleCheckin(node, nowAt))}
                   >
                     <Check size={12} />
-                    <span>{cycleToday.isDoneToday ? 'Feito hoje' : 'Check-in hoje'}</span>
+                    <span>
+                      {cycleToday.isDoneToday
+                        ? cycleToday.isAdvancedCycle && cycleToday.isDoneForCycle
+                          ? `Feito (${formatShortWeekdayWithDate(cycleToday.targetCycleDate)})`
+                          : 'Feito hoje'
+                        : cycleToday.isAdvancedCycle
+                        ? `Adiantar ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)}`
+                        : 'Check-in hoje'}
+                    </span>
                   </button>
                   <button
                     type="button"
                     className={`cycle-rest-btn ${cycleToday.isRestToday ? 'active' : ''}`}
-                    onClick={() => onUpdate(toggleRestDate(node, nowAt))}
+                    onClick={() => onUpdate(toggleCurrentCycleRestDate(node, nowAt))}
                     title="Marcar dia de folga sem quebrar seu streak"
                   >
                     Folga
@@ -1405,8 +1421,18 @@ export function AnchoredPopover({
                     <>
                       <span>
                         {progressDetail.optionalTotal > 0
-                          ? `Subtarefas (${progressDetail.requiredDone}/${progressDetail.requiredTotal} obrig. hoje)`
-                          : `Subtarefas (${node.children.filter((c) => isContinuousChildDoneOnDate(c, nowAt)).length}/${node.children.length} hoje)`}
+                          ? `Subtarefas (${progressDetail.requiredDone}/${progressDetail.requiredTotal} obrig. ${
+                              cycleToday?.isAdvancedCycle
+                                ? `p/ ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)}`
+                                : 'hoje'
+                            })`
+                          : `Subtarefas (${node.children.filter((c) =>
+                              isContinuousChildDoneOnDate(c, cycleToday?.targetCycleDate ?? nowAt)
+                            ).length}/${node.children.length} ${
+                              cycleToday?.isAdvancedCycle
+                                ? `p/ ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)}`
+                                : 'hoje'
+                            })`}
                       </span>
                       <span className="continuous-cycle-sub-badge">Reinicia por ciclo</span>
                     </>
@@ -1521,7 +1547,7 @@ export function AnchoredPopover({
                   const cProg = getTaskProgress(child, nowAt);
                   const cDone =
                     node.kind === 'continuous'
-                      ? isContinuousChildDoneOnDate(child, nowAt)
+                      ? isContinuousChildDoneOnDate(child, cycleToday?.targetCycleDate ?? nowAt)
                       : child.children.length > 0
                       ? cProg === 100
                       : child.done;
