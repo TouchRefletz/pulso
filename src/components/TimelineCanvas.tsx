@@ -472,14 +472,18 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   viewportWidthRef.current = viewportWidth;
   const nowMsRef = useRef(parseLocalDateTime(nowAt).getTime());
 
-  const gridBackdropRef = useRef<HTMLDivElement | null>(null);
+  const rulerDaysRef = useRef<HTMLDivElement | null>(null);
+  const rulerHoursRef = useRef<HTMLDivElement | null>(null);
+  const gridBandsRef = useRef<HTMLDivElement | null>(null);
+  const lanesStackRef = useRef<HTMLDivElement | null>(null);
   const nowHairlineRef = useRef<HTMLDivElement | null>(null);
   const nowRulerCapsuleRef = useRef<HTMLDivElement | null>(null);
-  const scrubberThumbRef = useRef<HTMLDivElement | null>(null);
-  const scrubberNowRef = useRef<HTMLDivElement | null>(null);
   const zoomHudRef = useRef<HTMLDivElement | null>(null);
   const zoomHudTitleRef = useRef<HTMLSpanElement | null>(null);
   const zoomHudMetaRef = useRef<HTMLSpanElement | null>(null);
+  const lastHudTitleRef = useRef<string>('');
+  const lastHudMetaRef = useRef<string>('');
+  const lastNowVisibleRef = useRef<boolean | null>(null);
 
   const [interaction, setInteraction] = useState<InteractionState | null>(null);
   const [hoverGhost, setHoverGhost] = useState<HoverGhost | null>(null);
@@ -612,86 +616,66 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     }
   }, []);
 
+  const clearZoomTransforms = useCallback(() => {
+    if (rulerDaysRef.current) rulerDaysRef.current.style.transform = '';
+    if (rulerHoursRef.current) rulerHoursRef.current.style.transform = '';
+    if (gridBandsRef.current) gridBandsRef.current.style.transform = '';
+    if (lanesStackRef.current) lanesStackRef.current.style.transform = '';
+    lastNowVisibleRef.current = null;
+  }, []);
+
   const applyZoomPreviewVisuals = useCallback(
     (liveCam: { viewStartMs: number; pxPerHour: number }, isRenderingLabel: boolean = false) => {
-      const container = containerRef.current;
       const base = committedCameraRef.current;
       const vw = viewportWidthRef.current || 1280;
       const sx = liveCam.pxPerHour / Math.max(0.01, base.pxPerHour);
       const tx = ((base.viewStartMs - liveCam.viewStartMs) / 3600000) * liveCam.pxPerHour;
-      const blurPx = Math.min(2.8, 1.1 + Math.abs(Math.log(Math.max(0.1, sx))) * 1.9);
+      const tf = `translate3d(${tx.toFixed(2)}px, 0, 0) scaleX(${sx.toFixed(5)})`;
 
-      if (container) {
-        container.style.setProperty('--zoom-tx', `${tx.toFixed(2)}px`);
-        container.style.setProperty('--zoom-sx', sx.toFixed(5));
-        container.style.setProperty('--zoom-blur', `${blurPx.toFixed(2)}px`);
-      }
-
-      if (gridBackdropRef.current) {
-        const dayW = 24 * liveCam.pxPerHour;
-        const firstMidnight = startOfLocalDay(new Date(liveCam.viewStartMs));
-        const offsetPx = ((firstMidnight.getTime() - liveCam.viewStartMs) / 3600000) * liveCam.pxPerHour;
-        gridBackdropRef.current.style.backgroundImage = `repeating-linear-gradient(90deg, var(--grid-day-line) 0 1px, transparent 1px ${dayW}px)`;
-        gridBackdropRef.current.style.backgroundPosition = `${offsetPx}px 0`;
-      }
+      // Direct transform on ONLY the 4 stage containers — zero inherited CSS vars (no subtree style recalc),
+      // static cached blur layer, zero background-image repaints, zero layout-property writes.
+      if (rulerDaysRef.current) rulerDaysRef.current.style.transform = tf;
+      if (rulerHoursRef.current) rulerHoursRef.current.style.transform = tf;
+      if (gridBandsRef.current) gridBandsRef.current.style.transform = tf;
+      if (lanesStackRef.current) lanesStackRef.current.style.transform = tf;
 
       const liveNowLeftPx = ((nowMsRef.current - liveCam.viewStartMs) / 3600000) * liveCam.pxPerHour;
       const nowVisible = liveNowLeftPx >= -40 && liveNowLeftPx <= vw + 40;
       if (nowHairlineRef.current) {
         nowHairlineRef.current.style.transform = tx3d(liveNowLeftPx);
-        nowHairlineRef.current.style.opacity = nowVisible ? '1' : '0';
+        if (lastNowVisibleRef.current !== nowVisible) {
+          nowHairlineRef.current.style.opacity = nowVisible ? '1' : '0';
+        }
       }
       if (nowRulerCapsuleRef.current) {
         nowRulerCapsuleRef.current.style.transform = `${tx3d(liveNowLeftPx)} translateX(-50%)`;
-        nowRulerCapsuleRef.current.style.opacity = nowVisible ? '1' : '0';
-      }
-
-      if (scrubberThumbRef.current || scrubberNowRef.current) {
-        const viewSpanMs = (vw / liveCam.pxPerHour) * 3600000;
-        const minWindowStart = nowMsRef.current - 45 * 86400000;
-        const maxWindowEnd = nowMsRef.current + 75 * 86400000;
-        const rangeStartMs = Math.min(minWindowStart, liveCam.viewStartMs - 7 * 86400000);
-        const rangeEndMs = Math.max(maxWindowEnd, liveCam.viewStartMs + viewSpanMs + 7 * 86400000);
-        const totalRangeMs = Math.max(1, rangeEndMs - rangeStartMs);
-        const thumbLeftPct = Math.max(
-          0,
-          Math.min(96, ((liveCam.viewStartMs - rangeStartMs) / totalRangeMs) * 100)
-        );
-        const thumbWidthPct = Math.max(
-          4,
-          Math.min(100 - thumbLeftPct, (viewSpanMs / totalRangeMs) * 100)
-        );
-        const nowPct = Math.max(
-          0,
-          Math.min(100, ((nowMsRef.current - rangeStartMs) / totalRangeMs) * 100)
-        );
-        if (scrubberThumbRef.current) {
-          scrubberThumbRef.current.style.left = `${thumbLeftPct}%`;
-          scrubberThumbRef.current.style.width = `${thumbWidthPct}%`;
-        }
-        if (scrubberNowRef.current) {
-          scrubberNowRef.current.style.left = `${nowPct}%`;
+        if (lastNowVisibleRef.current !== nowVisible) {
+          nowRulerCapsuleRef.current.style.opacity = nowVisible ? '1' : '0';
         }
       }
+      lastNowVisibleRef.current = nowVisible;
 
       const scaleLabel = getZoomScaleLabel(liveCam.pxPerHour);
       const spanLabel = formatVisibleSpanLabel(vw, liveCam.pxPerHour);
-      if (zoomHudTitleRef.current) {
-        zoomHudTitleRef.current.textContent = isRenderingLabel
-          ? 'Renderizando…'
-          : `Ajustando escala · ${scaleLabel}`;
+      const nextTitle = isRenderingLabel
+        ? 'Renderizando…'
+        : `Ajustando escala · ${scaleLabel}`;
+      const nextMeta = isRenderingLabel ? `${scaleLabel} · ${spanLabel}` : spanLabel;
+
+      if (zoomHudTitleRef.current && lastHudTitleRef.current !== nextTitle) {
+        lastHudTitleRef.current = nextTitle;
+        zoomHudTitleRef.current.textContent = nextTitle;
       }
-      if (zoomHudMetaRef.current) {
-        zoomHudMetaRef.current.textContent = isRenderingLabel
-          ? `${scaleLabel} · ${spanLabel}`
-          : spanLabel;
+      if (zoomHudMetaRef.current && lastHudMetaRef.current !== nextMeta) {
+        lastHudMetaRef.current = nextMeta;
+        zoomHudMetaRef.current.textContent = nextMeta;
       }
 
       if (
         !isRenderingLabel &&
         !pendingSettleClearRef.current &&
         !rebakeInFlightRef.current &&
-        (sx > 2.4 || sx < 0.42)
+        (sx > 3.2 || sx < 0.32)
       ) {
         rebakeInFlightRef.current = true;
         setCamera({ viewStartMs: liveCam.viewStartMs, pxPerHour: liveCam.pxPerHour });
@@ -773,10 +757,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       const container = containerRef.current;
       if (container) {
         container.classList.remove('is-zoom-preview', 'is-zoom-settling');
-        container.style.removeProperty('--zoom-tx');
-        container.style.removeProperty('--zoom-sx');
-        container.style.removeProperty('--zoom-blur');
       }
+      clearZoomTransforms();
       return;
     }
     zoomPreviewActiveRef.current = false;
@@ -785,7 +767,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     const finalCam = cameraStateRef.current;
     setCamera({ viewStartMs: finalCam.viewStartMs, pxPerHour: finalCam.pxPerHour });
     scheduleZoomSettled(finalCam.pxPerHour, true);
-  }, [clearZoomTimers, scheduleZoomSettled]);
+  }, [clearZoomTimers, clearZoomTransforms, scheduleZoomSettled]);
 
   const startCameraLerp = useCallback(() => {
     if (cameraLerpRafRef.current !== null) return;
@@ -803,8 +785,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       }
       const prevTs = cameraLerpLastTsRef.current || ts;
       cameraLerpLastTsRef.current = ts;
-      const dt = Math.min(0.05, Math.max(0.004, (ts - prevTs) / 1000));
-      const alpha = 1 - Math.exp(-dt * 22);
+      const dt = Math.min(0.08, Math.max(0.004, (ts - prevTs) / 1000));
+      const alpha = 1 - Math.exp(-dt * 26);
 
       const cur = cameraStateRef.current;
       const nextZoom =
@@ -821,7 +803,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
 
       markCameraMoving();
 
-      if (zoomDiffRatio < 0.0018 && panDiffPx < 0.4) {
+      if (zoomDiffRatio < 0.008 && panDiffPx < 0.8) {
         const settledCam = { viewStartMs: target.viewStartMs, pxPerHour: target.pxPerHour };
         cameraStateRef.current = settledCam;
         cameraTargetRef.current = null;
@@ -882,7 +864,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       applyZoomPreviewVisuals(cur, false);
       markCameraMoving();
       startCameraLerp();
-      scheduleZoomPreviewSettle(immediateNotify ? 80 : 185);
+      if (immediateNotify) {
+        settleWhenLerpEndsRef.current = true;
+      } else {
+        scheduleZoomPreviewSettle(140);
+      }
     },
     [
       applyZoomPreviewVisuals,
@@ -1018,7 +1004,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         markCameraMoving();
         startCameraLerp();
         if (zoomPreviewActiveRef.current) {
-          scheduleZoomPreviewSettle(185);
+          scheduleZoomPreviewSettle(140);
         }
       }
     };
@@ -1201,7 +1187,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         }
         pinchStateRef.current = null;
         pinchLastEndAtRef.current = Date.now();
-        scheduleZoomPreviewSettle(120);
+        scheduleZoomPreviewSettle(60);
       }
     };
 
@@ -1356,14 +1342,12 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     const container = containerRef.current;
     if (container) {
       container.classList.remove('is-zoom-preview', 'is-zoom-settling');
-      container.style.removeProperty('--zoom-tx');
-      container.style.removeProperty('--zoom-sx');
-      container.style.removeProperty('--zoom-blur');
     }
+    clearZoomTransforms();
     if (zoomHudRef.current) {
       zoomHudRef.current.classList.remove('is-visible', 'is-rendering');
     }
-  }, [focusedTask?.id, clearZoomTimers]);
+  }, [focusedTask?.id, clearZoomTimers, clearZoomTransforms]);
 
   const { viewStartMs, pxPerHour } = camera;
   const nowDate = useMemo(() => parseLocalDateTime(nowAt), [nowAt]);
@@ -1396,6 +1380,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   const showNowLine = nowLeftPx >= -40 && nowLeftPx <= viewportWidth + 40;
 
   useEffect(() => {
+    if (zoomPreviewActiveRef.current) return;
     const startDt = new Date(viewStartMs);
     const endDt = new Date(viewStartMs + Math.max(1, viewportWidth / pxPerHour - 1) * 3600000);
     const label = formatVisibleMonthRange(startDt, endDt);
@@ -2651,19 +2636,13 @@ export const TimelineCanvas = memo(function TimelineCanvas({
 
     if (pendingSettleClearRef.current) {
       pendingSettleClearRef.current = false;
+      clearZoomTransforms();
       const container = containerRef.current;
       if (container) {
-        container.style.removeProperty('--zoom-tx');
-        container.style.removeProperty('--zoom-sx');
-        container.style.removeProperty('--zoom-blur');
         container.classList.remove('is-zoom-preview');
         container.classList.add('is-zoom-settling');
       }
 
-      if (gridBackdropRef.current) {
-        gridBackdropRef.current.style.backgroundImage = gridBackdropStyle.backgroundImage;
-        gridBackdropRef.current.style.backgroundPosition = gridBackdropStyle.backgroundPosition;
-      }
       if (nowHairlineRef.current) {
         nowHairlineRef.current.style.transform = tx3d(nowLeftPx);
         nowHairlineRef.current.style.opacity = showNowLine ? '1' : '0';
@@ -2671,13 +2650,6 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       if (nowRulerCapsuleRef.current) {
         nowRulerCapsuleRef.current.style.transform = `${tx3d(nowLeftPx)} translateX(-50%)`;
         nowRulerCapsuleRef.current.style.opacity = showNowLine ? '1' : '0';
-      }
-      if (scrubberThumbRef.current) {
-        scrubberThumbRef.current.style.left = `${scrubberInfo.thumbLeftPct}%`;
-        scrubberThumbRef.current.style.width = `${scrubberInfo.thumbWidthPct}%`;
-      }
-      if (scrubberNowRef.current) {
-        scrubberNowRef.current.style.left = `${scrubberInfo.nowPct}%`;
       }
 
       if (zoomHudRef.current) {
@@ -2690,15 +2662,14 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       zoomSettlingTimerRef.current = window.setTimeout(() => {
         zoomSettlingTimerRef.current = null;
         containerRef.current?.classList.remove('is-zoom-settling');
-      }, 190);
+      }, 120);
     }
   }, [
     camera,
-    gridBackdropStyle,
     nowLeftPx,
     showNowLine,
-    scrubberInfo,
     applyZoomPreviewVisuals,
+    clearZoomTransforms,
   ]);
 
   const visMin = -12;
@@ -2756,7 +2727,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
               </div>
             )}
 
-            <div className="ruler-days-tier">
+            <div ref={rulerDaysRef} className="ruler-days-tier">
               {visibleDays.map((day) => {
                 const compact = day.widthPx < 92;
                 const ultraCompact = day.widthPx < 54;
@@ -2802,7 +2773,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
             </div>
 
             {tickStepMins > 0 && (
-              <div className="ruler-hours-tier">
+              <div ref={rulerHoursRef} className="ruler-hours-tier">
                 {visibleHourTicks.map((tick) => (
                   <div
                     key={tick.key}
@@ -2909,8 +2880,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
             }}
           >
             {/* Viewport-locked CSS Grid + Today Highlight + Routine Zones */}
-            <div ref={gridBackdropRef} className="grid-backdrop" style={gridBackdropStyle} aria-hidden="true">
-              <div className="grid-bands-stage">
+            <div className="grid-backdrop" style={gridBackdropStyle} aria-hidden="true">
+              <div ref={gridBandsRef} className="grid-bands-stage">
                 {visibleRoutineBands.map((b) => (
                   <div
                     key={b.key}
@@ -3060,7 +3031,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
             )}
 
             {/* Grouped Sections */}
-            <div className="lanes-stack">
+            <div ref={lanesStackRef} className="lanes-stack">
               {packedSections.map((sec) => {
                 const isCollapsed = Boolean(collapsedGroups[sec.id]);
                 return (
@@ -4218,13 +4189,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
             }}
           >
             <div
-              ref={scrubberNowRef}
               className="timeline-scrubber-now"
               style={{ left: `${scrubberInfo.nowPct}%` }}
               title="Agora"
             />
             <div
-              ref={scrubberThumbRef}
               className="timeline-scrubber-thumb"
               style={{
                 left: `${scrubberInfo.thumbLeftPct}%`,

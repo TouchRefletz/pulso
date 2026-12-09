@@ -212,6 +212,12 @@ export default function App() {
 
   const [activeView, setActiveView] = useState<AppView>('timeline');
   const [pxPerHour, setPxPerHour] = useState<number>(5.5);
+  const pxPerHourRef = useRef<number>(pxPerHour);
+  pxPerHourRef.current = pxPerHour;
+  const timelineInitZoomRef = useRef<number>(pxPerHour);
+  if (activeView !== 'timeline') {
+    timelineInitZoomRef.current = pxPerHour;
+  }
   const [nowAt, setNowAt] = useState<string>(() => nowLocalDateTime());
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
@@ -1018,7 +1024,7 @@ export default function App() {
           ? 21 * 24
           : focusedTask
           ? Math.max(1, Math.round(diffMinutes(focusedTask.startAt, focusedTask.endAt) / 180))
-          : pxPerHour >= 24
+          : pxPerHourRef.current >= 24
           ? 4
           : 72;
       const endAt = addHours(startAt, spanHours);
@@ -1065,8 +1071,38 @@ export default function App() {
         autoFocusTitle: true,
       });
     },
-    [focusedTask, focusedTaskId, nowDate, pxPerHour, commitTasks]
+    [focusedTask, focusedTaskId, nowDate, commitTasks, soloVisibleList]
   );
+
+  const handleOpenNode = useCallback((nodeId: string, rect: AnchorRect) => {
+    setActivePopover({ nodeId, rect });
+  }, []);
+
+  const handleOpenContextMenu = useCallback((nodeId: string, x: number, y: number) => {
+    setContextMenu({ nodeId, x, y });
+  }, []);
+
+  const handleToggleSelect = useCallback((nodeId: string, additive: boolean) => {
+    setSelectedIds((prev) =>
+      additive
+        ? prev.includes(nodeId)
+          ? prev.filter((id) => id !== nodeId)
+          : [...prev, nodeId]
+        : [nodeId]
+    );
+  }, []);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds([]);
+  }, []);
+
+  const handleCreateQuickDeadline = useCallback(() => {
+    handleCreateQuickTask('deadline');
+  }, [handleCreateQuickTask]);
+
+  const handleLoadSeedTasks = useCallback(() => {
+    setTasks(createSeedTasks(new Date()));
+  }, []);
 
   const handleDeleteNode = useCallback(
     (nodeId: string) => {
@@ -1721,7 +1757,7 @@ export default function App() {
           <TimelineCanvas
             nodes={displayedNodes}
             focusedTask={focusedTask}
-            initialPxPerHour={pxPerHour}
+            initialPxPerHour={timelineInitZoomRef.current}
             nowAt={nowAt}
             energyFilter={energyFilter}
             kindFilter={kindFilter}
@@ -1739,18 +1775,10 @@ export default function App() {
             onVisiblePeriodChange={setVisiblePeriodLabel}
             onFocusTask={handleFocusTask}
             onExitFocus={handleExitFocusOneLevel}
-            onOpenNode={(nodeId, rect) => setActivePopover({ nodeId, rect })}
-            onOpenContextMenu={(nodeId, x, y) => setContextMenu({ nodeId, x, y })}
-            onToggleSelect={(nodeId, additive) => {
-              setSelectedIds((prev) =>
-                additive
-                  ? prev.includes(nodeId)
-                    ? prev.filter((id) => id !== nodeId)
-                    : [...prev, nodeId]
-                  : [nodeId]
-              );
-            }}
-            onClearSelection={() => setSelectedIds([])}
+            onOpenNode={handleOpenNode}
+            onOpenContextMenu={handleOpenContextMenu}
+            onToggleSelect={handleToggleSelect}
+            onClearSelection={handleClearSelection}
             onBatchAction={handleBatchAction}
             onToggleExpand={handleToggleExpand}
             onToggleDone={handleToggleDone}
@@ -1760,8 +1788,8 @@ export default function App() {
             onDropInboxAt={handleDropInboxAt}
             onRescheduleOverdue={handleRescheduleOverdue}
             onCreateNodeRange={handleCreateNodeRange}
-            onCreateQuickTask={() => handleCreateQuickTask('deadline')}
-            onLoadSeedTasks={() => setTasks(createSeedTasks(new Date()))}
+            onCreateQuickTask={handleCreateQuickDeadline}
+            onLoadSeedTasks={handleLoadSeedTasks}
           />
         )}
 
