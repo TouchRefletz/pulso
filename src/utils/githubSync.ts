@@ -16,6 +16,7 @@ export interface PulsoCloudSnapshot {
   savedViews: SavedView[];
   customLists?: string[];
   routineZones: RoutineZone[];
+  showRoutineZones?: boolean;
   dailyGoalMinutes: number;
   theme: ThemeMode;
 }

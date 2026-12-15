@@ -88,6 +88,7 @@ interface TopBarProps {
   groupBy: GroupByMode;
   sortBy: SortByMode;
   compactMode: boolean;
+  showRoutineZones: boolean;
   savedViews: SavedView[];
   activeSavedViewId: string | null;
   onChangeKindFilter: (k: TaskKind | 'all') => void;
@@ -96,6 +97,7 @@ interface TopBarProps {
   onChangeGroupBy: (g: GroupByMode) => void;
   onChangeSortBy: (s: SortByMode) => void;
   onToggleCompact: () => void;
+  onToggleRoutineZones: () => void;
   onApplySavedView: (sv: SavedView) => void;
   onSaveCurrentView: () => void;
   onNavigateBreadcrumb: (taskId: string | null) => void;
@@ -145,6 +147,7 @@ export function TopBar({
   groupBy,
   sortBy,
   compactMode,
+  showRoutineZones,
   savedViews,
   activeSavedViewId,
   onChangeKindFilter,
@@ -153,6 +156,7 @@ export function TopBar({
   onChangeGroupBy,
   onChangeSortBy,
   onToggleCompact,
+  onToggleRoutineZones,
   onApplySavedView,
   onSaveCurrentView,
   onNavigateBreadcrumb,
@@ -643,6 +647,14 @@ export function TopBar({
                           onClick={onToggleHideCompleted}
                         >
                           {hideCompleted ? 'Concluídas ocultas ✓' : 'Ocultar concluídas'}
+                        </button>
+                        <button
+                          type="button"
+                          className={`subbar-compact-btn ${showRoutineZones ? 'active' : ''}`}
+                          onClick={onToggleRoutineZones}
+                          title="Mostrar ou ocultar faixas sutis no fundo (Descanso, Foco Matinal e Noite) na escala de horas"
+                        >
+                          {showRoutineZones ? 'Faixas de rotina ✓' : 'Faixas de rotina'}
                         </button>
                       </div>
                     </div>

@@ -96,6 +96,7 @@ const SAVED_VIEWS_KEY = 'pulso_saved_views_v1';
 const THEME_KEY = 'pulso_theme_v1';
 const LISTS_KEY = 'pulso_lists_v1';
 const HIDE_COMPLETED_KEY = 'pulso_hide_completed_v1';
+const SHOW_ROUTINE_ZONES_KEY = 'pulso_show_routine_zones_v1';
 const DAILY_GOAL_KEY = 'pulso_daily_goal_v1';
 const DAILY_FOCUS_KEY = 'pulso_daily_focus_v1';
 
@@ -209,6 +210,13 @@ export default function App() {
   const [hiddenLists, setHiddenLists] = useState<string[]>([]);
   const [activeSavedViewId, setActiveSavedViewId] = useState<string | null>('sv-all');
   const [routineZones, setRoutineZones] = useState<RoutineZone[]>(DEFAULT_ROUTINE_ZONES);
+  const [showRoutineZones, setShowRoutineZones] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SHOW_ROUTINE_ZONES_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
 
   const [activeView, setActiveView] = useState<AppView>('timeline');
   const [pxPerHour, setPxPerHour] = useState<number>(5.5);
@@ -351,6 +359,14 @@ export default function App() {
     }
   }, [dailyGoalMinutes]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(SHOW_ROUTINE_ZONES_KEY, showRoutineZones ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [showRoutineZones]);
+
   const buildCloudSnapshot = useCallback(
     (updatedAtOverride?: string): PulsoCloudSnapshot => ({
       version: 5,
@@ -360,10 +376,11 @@ export default function App() {
       savedViews,
       customLists,
       routineZones,
+      showRoutineZones,
       dailyGoalMinutes,
       theme,
     }),
-    [templates, savedViews, customLists, routineZones, dailyGoalMinutes, theme]
+    [templates, savedViews, customLists, routineZones, showRoutineZones, dailyGoalMinutes, theme]
   );
 
   const applyCloudSnapshot = useCallback((snap: PulsoCloudSnapshot) => {
@@ -375,6 +392,9 @@ export default function App() {
     if (Array.isArray(snap.customLists)) setCustomLists(snap.customLists);
     if (Array.isArray(snap.routineZones) && snap.routineZones.length > 0) {
       setRoutineZones(snap.routineZones);
+    }
+    if (typeof snap.showRoutineZones === 'boolean') {
+      setShowRoutineZones(snap.showRoutineZones);
     }
     if (typeof snap.dailyGoalMinutes === 'number' && snap.dailyGoalMinutes >= 15) {
       setDailyGoalMinutes(snap.dailyGoalMinutes);
@@ -410,6 +430,7 @@ export default function App() {
         savedViews,
         customLists,
         routineZones,
+        showRoutineZones,
         dailyGoalMinutes,
         theme,
       };
@@ -424,7 +445,7 @@ export default function App() {
     }, 2500);
 
     return () => window.clearTimeout(timer);
-  }, [tasks, templates, savedViews, customLists, routineZones, dailyGoalMinutes, theme]);
+  }, [tasks, templates, savedViews, customLists, routineZones, showRoutineZones, dailyGoalMinutes, theme]);
 
   // Auto-pull newer cloud state on mount / window focus
   const checkCloudUpdates = useCallback(
@@ -1686,6 +1707,8 @@ export default function App() {
             setActiveSavedViewId(null);
           }}
           onToggleCompact={() => setCompactMode((v) => !v)}
+          showRoutineZones={showRoutineZones}
+          onToggleRoutineZones={() => setShowRoutineZones((v) => !v)}
           onApplySavedView={(sv) => {
             setGroupBy(sv.groupBy);
             setSortBy(sv.sortBy);
@@ -1767,6 +1790,7 @@ export default function App() {
             sortBy={sortBy}
             compactMode={compactMode}
             routineZones={routineZones}
+            showRoutineZones={showRoutineZones}
             pulsingNodeId={pulseSession?.nodeId ?? null}
             highlightedNodeId={highlightedNodeId}
             selectedIds={selectedIds}
@@ -2117,6 +2141,8 @@ export default function App() {
           dailyGoalMinutes={dailyGoalMinutes}
           onChangeDailyGoal={setDailyGoalMinutes}
           routineZones={routineZones}
+          showRoutineZones={showRoutineZones}
+          onToggleRoutineZones={() => setShowRoutineZones((v) => !v)}
           onResetRoutineZones={() => setRoutineZones(DEFAULT_ROUTINE_ZONES)}
           snapshots={snapshots}
           onSaveSnapshotNow={() => {

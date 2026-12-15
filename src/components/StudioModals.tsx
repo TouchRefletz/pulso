@@ -131,6 +131,8 @@ interface SettingsModalProps {
   dailyGoalMinutes: number;
   onChangeDailyGoal: (mins: number) => void;
   routineZones: RoutineZone[];
+  showRoutineZones: boolean;
+  onToggleRoutineZones: () => void;
   onResetRoutineZones: () => void;
   snapshots: HistorySnapshot[];
   onSaveSnapshotNow: () => void;
@@ -152,6 +154,16 @@ const THEMES: Array<{ id: ThemeMode; name: string; swatch: string }> = [
   { id: 'light', name: 'Apple Porcelain', swatch: '#F5F5F7' },
 ];
 
+function getRoutineSwatchColor(color: string): string {
+  const match = color.match(/rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)/i);
+  if (!match) return color;
+  const [, r, g, b, aStr] = match;
+  const alpha = Number(aStr);
+  if (!Number.isFinite(alpha)) return color;
+  const boosted = Math.min(0.6, Math.max(0.22, alpha * 9));
+  return `rgba(${r}, ${g}, ${b}, ${boosted.toFixed(2)})`;
+}
+
 export function SettingsModal({
   theme,
   onChangeTheme,
@@ -160,6 +172,8 @@ export function SettingsModal({
   dailyGoalMinutes,
   onChangeDailyGoal,
   routineZones,
+  showRoutineZones,
+  onToggleRoutineZones,
   onResetRoutineZones,
   snapshots,
   onSaveSnapshotNow,
@@ -343,12 +357,35 @@ export function SettingsModal({
 
           <div className="settings-row">
             <div>
-              <strong>Zonas de rotina na escala Horas ({routineZones.length})</strong>
-              <span>{routineZones.map((r) => `${r.label} (${r.startHour}h-${r.endHour}h)`).join(' · ')}</span>
+              <strong>Faixas de rotina no fundo (escala Horas)</strong>
+              <span>
+                Colorem períodos do dia atrás da timeline quando o zoom está em horas para destacar horários de descanso e foco.
+              </span>
+              <div className="routine-zones-legend">
+                {routineZones.map((r) => (
+                  <span key={r.id} className="routine-zone-chip">
+                    <span
+                      className="routine-zone-swatch"
+                      style={{ backgroundColor: getRoutineSwatchColor(r.color) }}
+                      aria-hidden="true"
+                    />
+                    {r.label} ({r.startHour}h–{r.endHour}h)
+                  </span>
+                ))}
+              </div>
             </div>
-            <button type="button" className="details-visibility-pill" onClick={onResetRoutineZones}>
-              Padrão
-            </button>
+            <div className="settings-row-actions">
+              <button
+                type="button"
+                className={`cycle-checkin-btn ${showRoutineZones ? 'done' : ''}`}
+                onClick={onToggleRoutineZones}
+              >
+                {showRoutineZones ? 'Ativado' : 'Desativado'}
+              </button>
+              <button type="button" className="details-visibility-pill" onClick={onResetRoutineZones}>
+                Padrão
+              </button>
+            </div>
           </div>
 
           <div>

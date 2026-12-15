@@ -108,6 +108,7 @@ interface TimelineCanvasProps {
   sortBy: SortByMode;
   compactMode: boolean;
   routineZones: RoutineZone[];
+  showRoutineZones: boolean;
   pulsingNodeId: string | null;
   highlightedNodeId: string | null;
   selectedIds: string[];
@@ -427,6 +428,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   sortBy,
   compactMode,
   routineZones,
+  showRoutineZones,
   pulsingNodeId,
   highlightedNodeId,
   selectedIds,
@@ -1625,7 +1627,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   const dayColWidth = 24 * pxPerHour;
 
   const visibleRoutineBands = useMemo(() => {
-    if (pxPerHour < 18 || routineZones.length === 0) return [];
+    if (!showRoutineZones || pxPerHour < 18 || routineZones.length === 0) return [];
     const bands: Array<{ key: string; leftPx: number; widthPx: number; color: string; label: string }> = [];
     for (const day of visibleDays) {
       const dayMidnightMs = startOfLocalDay(day.date).getTime();
@@ -1644,7 +1646,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       }
     }
     return bands;
-  }, [pxPerHour, routineZones, visibleDays, viewStartMs]);
+  }, [pxPerHour, routineZones, showRoutineZones, visibleDays, viewStartMs]);
 
   const clientXToMinutesFromAnchor = useCallback((clientX: number): number => {
     const el = containerRef.current;
@@ -3032,7 +3034,11 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                       width: `${b.widthPx.toFixed(2)}px`,
                       background: b.color,
                     }}
-                  />
+                  >
+                    {b.widthPx >= 64 && (
+                      <span className="grid-routine-band-label">{b.label}</span>
+                    )}
+                  </div>
                 ))}
                 {todayColLeft + dayColWidth >= visMin && todayColLeft <= visMax && (
                   <div
