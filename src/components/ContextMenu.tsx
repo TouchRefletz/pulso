@@ -10,6 +10,7 @@ import {
   Copy,
   Layers,
   Maximize2,
+  PauseCircle,
   Pin,
   Play,
   Repeat,
@@ -18,6 +19,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { TaskNode } from '../types';
+import { getActivePauseForDate } from '../utils/recurrence';
 
 export interface MergeLaneCandidate {
   id: string;
@@ -27,6 +29,7 @@ export interface MergeLaneCandidate {
 
 interface ContextMenuProps {
   node: TaskNode;
+  nowAt: string;
   x: number;
   y: number;
   mergeCandidates: MergeLaneCandidate[];
@@ -39,6 +42,8 @@ interface ContextMenuProps {
   onDuplicate: (nodeId: string) => void;
   onSplitBlocks: (nodeId: string, count: number) => void;
   onReschedule: (nodeId: string, days: number) => void;
+  onOpenPauseEditor: (nodeId: string) => void;
+  onResumeRoutine: (nodeId: string) => void;
   onToggleKind: (nodeId: string) => void;
   onTogglePin: (nodeId: string) => void;
   onArchive: (nodeId: string) => void;
@@ -47,6 +52,7 @@ interface ContextMenuProps {
 
 export function ContextMenu({
   node,
+  nowAt,
   x,
   y,
   mergeCandidates,
@@ -59,6 +65,8 @@ export function ContextMenu({
   onDuplicate,
   onSplitBlocks,
   onReschedule,
+  onOpenPauseEditor,
+  onResumeRoutine,
   onToggleKind,
   onTogglePin,
   onArchive,
@@ -376,10 +384,51 @@ export function ContextMenu({
           </button>
         )}
 
-        <button type="button" className="context-menu-item" onClick={() => { onReschedule(node.id, 1); onClose(); }}>
-          <CalendarPlus size={13} />
-          <span>Estender +1 dia</span>
-        </button>
+        {node.kind === 'continuous' ? (
+          getActivePauseForDate(node, nowAt) ? (
+            <>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  onResumeRoutine(node.id);
+                  onClose();
+                }}
+              >
+                <Play size={13} />
+                <span>Retomar rotina agora</span>
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  onOpenPauseEditor(node.id);
+                  onClose();
+                }}
+              >
+                <PauseCircle size={13} />
+                <span>Alterar pausa...</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="context-menu-item"
+              onClick={() => {
+                onOpenPauseEditor(node.id);
+                onClose();
+              }}
+            >
+              <PauseCircle size={13} />
+              <span>Pausar até uma data...</span>
+            </button>
+          )
+        ) : (
+          <button type="button" className="context-menu-item" onClick={() => { onReschedule(node.id, 1); onClose(); }}>
+            <CalendarPlus size={13} />
+            <span>Estender +1 dia</span>
+          </button>
+        )}
 
         <button type="button" className="context-menu-item" onClick={() => { onToggleKind(node.id); onClose(); }}>
           <Repeat size={13} />

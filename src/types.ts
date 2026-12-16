@@ -54,6 +54,13 @@ export interface RecurrenceRule {
   dayOfMonth?: number;    // 1..31
 }
 
+export interface RecurrencePause {
+  id: string;
+  startDate: string;  // YYYY-MM-DD (inclusive)
+  resumeDate: string; // YYYY-MM-DD (exclusive: first day active again)
+  reason?: string;
+}
+
 export interface TaskLink {
   id: string;
   label: string;
@@ -103,6 +110,7 @@ export interface TaskNode {
   recurrence?: RecurrenceRule;
   completedDates?: string[]; // YYYY-MM-DD cycle check-ins for continuous tasks
   restDates?: string[];      // YYYY-MM-DD rest days without breaking streak
+  pauseRanges?: RecurrencePause[]; // Date ranges where recurring schedule is paused
   targetValue?: number;
   currentValue?: number;
   unit?: string;

@@ -15,6 +15,7 @@ import {
   Layers,
   Link2,
   Maximize2,
+  PauseCircle,
   Pencil,
   Pin,
   Play,
@@ -32,6 +33,7 @@ import {
   type EnergyLevel,
   type PatternStyle,
   type RecurrenceFreq,
+  type RecurrencePause,
   type TaskKind,
   type TaskNode,
   type TaskPriority,
@@ -67,9 +69,14 @@ import {
   formatRecurrenceLabel,
   formatShortWeekdayWithDate,
   getContinuousCycleRange,
+  getUpcomingPauses,
   isContinuousChildDoneOnDate,
+  pauseRecurrenceUntil,
+  removeRecurrencePause,
+  resumeRecurrenceNow,
   toggleCurrentCycleCheckin,
   toggleCurrentCycleRestDate,
+  updateRecurrencePause,
 } from '../utils/recurrence';
 import { parseMarkdownLite, toggleMarkdownCheckLine } from '../utils/markdownLite';
 import {
@@ -92,6 +99,7 @@ interface AnchoredPopoverProps {
   nowAt: string;
   anchorRect: AnchorRect;
   autoFocusTitle?: boolean;
+  initialPauseEditor?: boolean;
   isPulsing: boolean;
   onStartPulse: (nodeId: string) => void;
   onMoveOrder?: (nodeId: string, dir: 'up' | 'down' | 'top' | 'bottom') => void;
@@ -126,6 +134,7 @@ export function AnchoredPopover({
   nowAt,
   anchorRect,
   autoFocusTitle,
+  initialPauseEditor,
   isPulsing,
   onStartPulse,
   onMoveOrder,
@@ -168,6 +177,13 @@ export function AnchoredPopover({
   const [editingNumericConfig, setEditingNumericConfig] = useState(false);
   const [creatingListInline, setCreatingListInline] = useState(false);
   const [inlineListName, setInlineListName] = useState('');
+  const [showPauseForm, setShowPauseForm] = useState(false);
+  const [editingPauseId, setEditingPauseId] = useState<string | null>(null);
+  const [pauseStartDate, setPauseStartDate] = useState(() => nowAt.slice(0, 10));
+  const [pauseResumeDate, setPauseResumeDate] = useState(() =>
+    addDays(`${nowAt.slice(0, 10)}T00:00`, 7).slice(0, 10)
+  );
+  const [pauseReason, setPauseReason] = useState('');
   const [coords, setCoords] = useState<{
     top: number;
     left: number;
@@ -185,13 +201,36 @@ export function AnchoredPopover({
   const parentNode = ancestorPath.length > 1 ? ancestorPath[ancestorPath.length - 2] : null;
   const cardWidth = 408;
 
+  const openPauseEditor = (existing?: RecurrencePause | null) => {
+    const today = nowAt.slice(0, 10);
+    if (existing) {
+      setEditingPauseId(existing.id);
+      setPauseStartDate(existing.startDate.slice(0, 10));
+      setPauseResumeDate(existing.resumeDate.slice(0, 10));
+      setPauseReason(existing.reason ?? '');
+    } else {
+      setEditingPauseId(null);
+      setPauseStartDate(today);
+      setPauseResumeDate(addDays(`${today}T00:00`, 7).slice(0, 10));
+      setPauseReason('');
+    }
+    setShowPauseForm(true);
+  };
+
   useEffect(() => {
     setShowAdvanced(false);
     setEditingNumericConfig(false);
     setSheetDragY(0);
     setSheetDragging(false);
     setSheetClosing(false);
-  }, [node.id]);
+    if (initialPauseEditor && node.kind === 'continuous') {
+      const active = getContinuousCycleRange(node, nowAt).activePause;
+      openPauseEditor(active);
+    } else {
+      setShowPauseForm(false);
+      setEditingPauseId(null);
+    }
+  }, [node.id, initialPauseEditor]);
 
   // Mobile native swipe-down-to-dismiss gesture on Bottom Sheet (Pointer + Touch overscroll)
   useEffect(() => {
@@ -453,6 +492,7 @@ export function AnchoredPopover({
     node.mode,
     node.children.length,
     showAdvanced,
+    showPauseForm,
     editingNumericConfig,
     previewNotes,
   ]);
@@ -491,6 +531,7 @@ export function AnchoredPopover({
   const numericPace = node.mode === 'numeric' ? getAdaptiveNumericPace(node, nowAt) : null;
   const streakStats = node.kind === 'continuous' ? computeStreakStats(node, nowAt) : null;
   const cycleToday = node.kind === 'continuous' ? getContinuousCycleRange(node, nowAt) : null;
+  const upcomingPauses = node.kind === 'continuous' ? getUpcomingPauses(node, nowAt) : [];
 
   const updateField = <K extends keyof TaskNode>(key: K, value: TaskNode[K]) => {
     onUpdate({ ...node, [key]: value });
@@ -819,44 +860,236 @@ export function AnchoredPopover({
                 </div>
 
                 <div className="continuous-today-btns">
+                  {cycleToday.isPausedToday && cycleToday.activePause ? (
+                    <button
+                      type="button"
+                      className="cycle-checkin-btn"
+                      onClick={() => {
+                        setShowPauseForm(false);
+                        onUpdate(resumeRecurrenceNow(node, nowAt));
+                      }}
+                      title="Encerrar pausa hoje e voltar ao ritmo normal"
+                    >
+                      <Play size={11} />
+                      <span>Retomar agora</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className={`cycle-checkin-btn ${cycleToday.isDoneToday ? 'done' : ''}`}
+                        style={
+                          cycleToday.isDoneToday
+                            ? { backgroundColor: theme.swatch, borderColor: theme.swatch, color: '#fff' }
+                            : undefined
+                        }
+                        title={
+                          cycleToday.isAdvancedCycle
+                            ? cycleToday.isDoneForCycle
+                              ? `Ciclo de ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)} concluído adiantado. Clique para desfazer.`
+                              : `Marcar o ciclo de ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)} como concluído adiantado`
+                            : undefined
+                        }
+                        onClick={() => onUpdate(toggleCurrentCycleCheckin(node, nowAt))}
+                      >
+                        <Check size={12} />
+                        <span>
+                          {cycleToday.isDoneToday
+                            ? cycleToday.isAdvancedCycle && cycleToday.isDoneForCycle
+                              ? `Feito (${formatShortWeekdayWithDate(cycleToday.targetCycleDate)})`
+                              : 'Feito hoje'
+                            : cycleToday.isAdvancedCycle
+                            ? `Adiantar ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)}`
+                            : 'Check-in hoje'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`cycle-rest-btn ${cycleToday.isRestToday ? 'active' : ''}`}
+                        onClick={() => onUpdate(toggleCurrentCycleRestDate(node, nowAt))}
+                        title="Marcar dia de folga sem quebrar seu streak"
+                      >
+                        Folga
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
-                    className={`cycle-checkin-btn ${cycleToday.isDoneToday ? 'done' : ''}`}
-                    style={
-                      cycleToday.isDoneToday
-                        ? { backgroundColor: theme.swatch, borderColor: theme.swatch, color: '#fff' }
-                        : undefined
-                    }
-                    title={
-                      cycleToday.isAdvancedCycle
-                        ? cycleToday.isDoneForCycle
-                          ? `Ciclo de ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)} concluído adiantado. Clique para desfazer.`
-                          : `Marcar o ciclo de ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)} como concluído adiantado`
-                        : undefined
-                    }
-                    onClick={() => onUpdate(toggleCurrentCycleCheckin(node, nowAt))}
+                    className={`cycle-pause-btn ${showPauseForm ? 'active' : ''}`}
+                    onClick={() => {
+                      if (showPauseForm) setShowPauseForm(false);
+                      else openPauseEditor(cycleToday.activePause);
+                    }}
+                    title="Pausar ou agendar recesso até uma data sem marcar como feita"
                   >
-                    <Check size={12} />
-                    <span>
-                      {cycleToday.isDoneToday
-                        ? cycleToday.isAdvancedCycle && cycleToday.isDoneForCycle
-                          ? `Feito (${formatShortWeekdayWithDate(cycleToday.targetCycleDate)})`
-                          : 'Feito hoje'
-                        : cycleToday.isAdvancedCycle
-                        ? `Adiantar ${formatShortWeekdayWithDate(cycleToday.targetCycleDate)}`
-                        : 'Check-in hoje'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`cycle-rest-btn ${cycleToday.isRestToday ? 'active' : ''}`}
-                    onClick={() => onUpdate(toggleCurrentCycleRestDate(node, nowAt))}
-                    title="Marcar dia de folga sem quebrar seu streak"
-                  >
-                    Folga
+                    <PauseCircle size={12} />
+                    <span>{cycleToday.isPausedToday ? 'Editar pausa' : 'Pausar até...'}</span>
                   </button>
                 </div>
               </div>
+
+              {cycleToday.isPausedToday && cycleToday.activePause && !showPauseForm && (
+                <div className="continuous-pause-banner">
+                  <div className="continuous-pause-banner-info">
+                    <PauseCircle size={13} />
+                    <span>
+                      Pausada até{' '}
+                      <strong>{formatShortWeekdayWithDate(cycleToday.activePause.resumeDate)}</strong>
+                      {cycleToday.activePause.reason ? ` · ${cycleToday.activePause.reason}` : ''}
+                    </span>
+                  </div>
+                  <div className="continuous-pause-banner-actions">
+                    <button
+                      type="button"
+                      className="overdue-chip-btn"
+                      onClick={() => openPauseEditor(cycleToday.activePause)}
+                    >
+                      Alterar
+                    </button>
+                    <button
+                      type="button"
+                      className="overdue-chip-btn"
+                      onClick={() => onUpdate(removeRecurrencePause(node, cycleToday.activePause!.id))}
+                      title="Remover esta pausa completamente"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {showPauseForm && (
+                <div className="continuous-pause-editor">
+                  <div className="continuous-pause-presets">
+                    {[
+                      {
+                        label: '+1 sem',
+                        date: addDays(`${pauseStartDate}T00:00`, 7).slice(0, 10),
+                      },
+                      {
+                        label: '+2 sem',
+                        date: addDays(`${pauseStartDate}T00:00`, 14).slice(0, 10),
+                      },
+                      {
+                        label: '+1 mês',
+                        date: addDays(`${pauseStartDate}T00:00`, 30).slice(0, 10),
+                      },
+                      {
+                        label: 'Próx. seg',
+                        date: getNextWeekdayDate(`${pauseStartDate}T00:00`, 1),
+                      },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        className={`schedule-preset-btn ${
+                          pauseResumeDate === preset.date ? 'active' : ''
+                        }`}
+                        onClick={() => setPauseResumeDate(preset.date)}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="continuous-pause-grid">
+                    <label className="continuous-pause-field">
+                      <span>Volta em</span>
+                      <input
+                        type="date"
+                        className="apple-datetime-input"
+                        min={addDays(`${pauseStartDate}T00:00`, 1).slice(0, 10)}
+                        value={pauseResumeDate}
+                        onChange={(e) => {
+                          if (e.target.value) setPauseResumeDate(e.target.value);
+                        }}
+                      />
+                    </label>
+                    <label className="continuous-pause-field">
+                      <span>A partir de</span>
+                      <input
+                        type="date"
+                        className="apple-datetime-input"
+                        value={pauseStartDate}
+                        onChange={(e) => {
+                          const nextStart = e.target.value;
+                          if (!nextStart) return;
+                          setPauseStartDate(nextStart);
+                          if (pauseResumeDate <= nextStart) {
+                            setPauseResumeDate(addDays(`${nextStart}T00:00`, 1).slice(0, 10));
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  <input
+                    type="text"
+                    className="apple-small-input"
+                    placeholder="Motivo opcional (ex: Férias, Recesso, Viagem...)"
+                    maxLength={32}
+                    value={pauseReason}
+                    onChange={(e) => setPauseReason(e.target.value)}
+                  />
+
+                  {pauseResumeDate > pauseStartDate && (
+                    <div className="continuous-pause-preview">
+                      Sem evento de{' '}
+                      <strong>
+                        {pauseStartDate.slice(8, 10)}/{pauseStartDate.slice(5, 7)}
+                      </strong>{' '}
+                      até{' '}
+                      <strong>
+                        {(() => {
+                          const lastOff = addDays(`${pauseResumeDate}T00:00`, -1).slice(0, 10);
+                          return `${lastOff.slice(8, 10)}/${lastOff.slice(5, 7)}`;
+                        })()}
+                      </strong>{' '}
+                      · volta em <strong>{formatShortWeekdayWithDate(pauseResumeDate)}</strong> (streak preservado)
+                    </div>
+                  )}
+
+                  <div className="continuous-pause-actions">
+                    <button
+                      type="button"
+                      className="trello-add-sub-btn"
+                      disabled={pauseResumeDate <= pauseStartDate}
+                      onClick={() => {
+                        if (pauseResumeDate <= pauseStartDate) return;
+                        const updated = editingPauseId
+                          ? updateRecurrencePause(
+                              node,
+                              editingPauseId,
+                              pauseStartDate,
+                              pauseResumeDate,
+                              pauseReason
+                            )
+                          : pauseRecurrenceUntil(
+                              node,
+                              pauseStartDate,
+                              pauseResumeDate,
+                              pauseReason
+                            );
+                        onUpdate(updated);
+                        setShowPauseForm(false);
+                        setEditingPauseId(null);
+                      }}
+                    >
+                      Confirmar pausa
+                    </button>
+                    <button
+                      type="button"
+                      className="overdue-chip-btn"
+                      onClick={() => {
+                        setShowPauseForm(false);
+                        setEditingPauseId(null);
+                      }}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {cycleUrgency && (
                 <div className={`continuous-priority-pill state-${cycleUrgency.state}`}>
@@ -980,6 +1213,30 @@ export function AnchoredPopover({
                   {formatRecurrenceLabel(node.recurrence)}
                 </span>
               </div>
+
+              {upcomingPauses.length > 0 && (
+                <div className="continuous-upcoming-pauses">
+                  {upcomingPauses.map((p) => (
+                    <span key={p.id} className="continuous-pause-chip tabular-nums">
+                      <PauseCircle size={11} />
+                      <span>
+                        Pausa: {p.startDate.slice(8, 10)}/{p.startDate.slice(5, 7)} → volta{' '}
+                        {p.resumeDate.slice(8, 10)}/{p.resumeDate.slice(5, 7)}
+                        {p.reason ? ` (${p.reason})` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        className="continuous-pause-chip-remove"
+                        onClick={() => onUpdate(removeRecurrencePause(node, p.id))}
+                        aria-label="Remover pausa agendada"
+                        title="Remover pausa agendada"
+                      >
+                        <X size={10} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

@@ -1,4 +1,4 @@
-import { CalendarClock, Check, Coffee, Flame, Plus, Repeat } from 'lucide-react';
+import { CalendarClock, Check, Coffee, Flame, PauseCircle, Play, Plus, Repeat } from 'lucide-react';
 import type { AnchorRect, TaskNode } from '../../types';
 import { COLOR_THEMES } from '../../utils/models';
 import {
@@ -7,6 +7,7 @@ import {
   getContinuousCycleRange,
   getHabitCycleStrip,
   getNextScheduledDate,
+  resumeRecurrenceNow,
   toggleCurrentCycleCheckin,
   toggleCurrentCycleRestDate,
   toggleCycleCheckin,
@@ -106,7 +107,27 @@ export function HabitsView({
                   </button>
 
                   <div className="habit-actions-row">
-                    {todayState.isDueToday || todayState.isDoneToday || todayState.isRestToday ? (
+                    {todayState.isPausedToday && todayState.activePause ? (
+                      <>
+                        <span
+                          className="habit-paused-pill tabular-nums"
+                          title={`Pausada até ${formatShortDayMonth(todayState.activePause.resumeDate)}${
+                            todayState.activePause.reason ? ` · ${todayState.activePause.reason}` : ''
+                          } (streak preservado)`}
+                        >
+                          <PauseCircle size={12} />
+                          <span>Volta {formatShortDayMonth(todayState.activePause.resumeDate)}</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="cycle-rest-btn"
+                          onClick={() => onUpdateNode(resumeRecurrenceNow(node, nowAt))}
+                          title="Retomar rotina agora"
+                        >
+                          <Play size={11} />
+                        </button>
+                      </>
+                    ) : todayState.isDueToday || todayState.isDoneToday || todayState.isRestToday ? (
                       <>
                         <button
                           type="button"
@@ -182,18 +203,30 @@ export function HabitsView({
                       const bg =
                         cell.state === 'done'
                           ? theme.swatch
+                          : cell.state === 'paused'
+                          ? 'rgba(100, 210, 255, 0.32)'
                           : cell.state === 'rest'
                           ? 'rgba(255, 159, 10, 0.35)'
                           : cell.state === 'missed'
                           ? 'rgba(255, 255, 255, 0.09)'
                           : 'rgba(255, 255, 255, 0.03)';
+                      const stateLabel =
+                        cell.state === 'done'
+                          ? 'Concluído'
+                          : cell.state === 'paused'
+                          ? 'Pausado'
+                          : cell.state === 'rest'
+                          ? 'Folga'
+                          : cell.state === 'missed'
+                          ? 'Não feito'
+                          : 'Sem ciclo';
                       return (
                         <button
                           key={cell.date}
                           type="button"
                           className="heatmap-cell"
                           style={{ backgroundColor: bg }}
-                          title={`${cell.date} · ${cell.state}`}
+                          title={`${cell.date} · ${stateLabel}`}
                           onClick={() => onUpdateNode(toggleCycleCheckin(node, cell.date))}
                         />
                       );

@@ -18,6 +18,7 @@ import {
   Diamond,
   Feather,
   GripVertical,
+  Pause,
   Pin,
   Plus,
   Repeat,
@@ -78,6 +79,7 @@ import {
   sortTasksList,
 } from '../utils/models';
 import {
+  formatShortWeekdayWithDate,
   getContinuousTimelineProgressSegments,
   getScheduledDatesInRange,
   isContinuousChildDoneOnDate,
@@ -166,6 +168,14 @@ interface PrecomputedNodeRenderData {
   numericSmart: ReturnType<typeof getSmartNumericSteps> | null;
   numericPaceText: string | null;
   continuousSegmentsMs: Array<{ key: string; startMs: number; endMs: number }>;
+  pauseBandsMs: Array<{
+    id: string;
+    startMs: number;
+    endMs: number;
+    startDate: string;
+    resumeDate: string;
+    reason?: string;
+  }>;
   countdownLabel: string;
   shortScheduleLabel: string;
   completedSet: Set<string>;
@@ -2064,6 +2074,24 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         }
       }
 
+      const pauseBandsMs: PrecomputedNodeRenderData['pauseBandsMs'] = [];
+      if (node.kind === 'continuous' && node.pauseRanges && node.pauseRanges.length > 0) {
+        for (const p of node.pauseRanges) {
+          const ps = parseLocalDateTime(`${p.startDate.slice(0, 10)}T00:00`).getTime();
+          const pe = parseLocalDateTime(`${p.resumeDate.slice(0, 10)}T00:00`).getTime();
+          if (pe > ps) {
+            pauseBandsMs.push({
+              id: p.id,
+              startMs: ps,
+              endMs: pe,
+              startDate: p.startDate.slice(0, 10),
+              resumeDate: p.resumeDate.slice(0, 10),
+              reason: p.reason,
+            });
+          }
+        }
+      }
+
       map.set(node.id, {
         startMs,
         endMs,
@@ -2080,6 +2108,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
         numericSmart,
         numericPaceText,
         continuousSegmentsMs,
+        pauseBandsMs,
         countdownLabel: formatCountdownHuman(nowAt, node.startAt),
         shortScheduleLabel: formatEventShortSchedule(node.startAt, nowAt),
         completedSet: new Set((node.completedDates ?? []).map((d) => d.slice(0, 10))),
@@ -3468,6 +3497,43 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                   }
                                 }
 
+                                const pauseBands: Array<{
+                                  id: string;
+                                  leftPx: number;
+                                  widthPx: number;
+                                  label: string;
+                                  title: string;
+                                }> = [];
+                                if (barVisible && node.kind === 'continuous') {
+                                  const rawBands = pre
+                                    ? pre.pauseBandsMs
+                                    : (node.pauseRanges ?? []).map((p) => ({
+                                        id: p.id,
+                                        startMs: parseLocalDateTime(`${p.startDate.slice(0, 10)}T00:00`).getTime(),
+                                        endMs: parseLocalDateTime(`${p.resumeDate.slice(0, 10)}T00:00`).getTime(),
+                                        startDate: p.startDate.slice(0, 10),
+                                        resumeDate: p.resumeDate.slice(0, 10),
+                                        reason: p.reason,
+                                      }));
+                                  for (let i = 0; i < rawBands.length; i++) {
+                                    const b = rawBands[i];
+                                    const bLeft = msToX(b.startMs);
+                                    const bRight = msToX(b.endMs);
+                                    const clampedLeft = Math.max(renderLeftPx, bLeft);
+                                    const clampedRight = Math.min(renderRightPx, bRight);
+                                    if (clampedRight > clampedLeft) {
+                                      const resumeLabel = formatShortWeekdayWithDate(b.resumeDate);
+                                      pauseBands.push({
+                                        id: b.id,
+                                        leftPx: clampedLeft - renderLeftPx,
+                                        widthPx: clampedRight - clampedLeft,
+                                        label: b.reason || 'Pausada',
+                                        title: `Pausada (${b.startDate.slice(8, 10)}/${b.startDate.slice(5, 7)} → volta ${resumeLabel})${b.reason ? ` · ${b.reason}` : ''}`,
+                                      });
+                                    }
+                                  }
+                                }
+
                                 const patternCss = pre ? pre.patternCss : getPatternBackgroundCss(node.pattern);
                                 const theme = COLOR_THEMES[node.color];
                                 const isExpanded = Boolean(node.expanded && node.mode === 'checklist');
@@ -3545,7 +3611,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                         toLocalISODate(new Date(Math.max(startMs, visibleStartMs))),
                                         toLocalISODate(new Date(Math.min(endMs, visibleEndMs))),
                                         startAt,
-                                        node.recurrence
+                                        node.recurrence,
+                                        node.pauseRanges
                                       ).slice(0, 35)
                                     : [];
                                 const completedSet = pre
@@ -3779,6 +3846,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                         } ${
                                           priorityTier === 'done' ? 'is-tier-done' : ''
                                         } ${
+                                          cycleUrgency?.state === 'paused' ? 'is-paused' : ''
+                                        } ${
                                           progressDetail.allRequiredDone &&
                                           progressDetail.hasPendingOptionals
                                             ? 'is-bonus-available'
@@ -3968,6 +4037,26 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                           </div>
                                         ))}
 
+                                        {/* Paused Recurrence Spans */}
+                                        {pauseBands.map((band) => (
+                                          <div
+                                            key={band.id}
+                                            className="bar-pause-band"
+                                            style={{
+                                              left: `${band.leftPx}px`,
+                                              width: `${band.widthPx}px`,
+                                            }}
+                                            title={band.title}
+                                          >
+                                            {band.widthPx >= 56 && (
+                                              <span className="bar-pause-band-label">
+                                                <Pause size={9} />
+                                                <span>{band.label}</span>
+                                              </span>
+                                            )}
+                                          </div>
+                                        ))}
+
                                         {/* Distinct Kind End-Marker: Deadline Cap vs Continuous Open Fade */}
                                         {node.kind === 'deadline' ? (
                                           <div
@@ -4140,6 +4229,15 @@ export const TimelineCanvas = memo(function TimelineCanvas({
                                                     : 'Hoje'}
                                                 </span>
                                               </button>
+                                            ) : cycleUrgency.state === 'paused' ? (
+                                              <span className="bar-cycle-muted-chip is-paused" title={cycleUrgency.label}>
+                                                <Pause size={9} />
+                                                <span>
+                                                  {cycleUrgency.pausedUntilDate
+                                                    ? `Volta ${cycleUrgency.pausedUntilDate.slice(8, 10)}/${cycleUrgency.pausedUntilDate.slice(5, 7)}`
+                                                    : 'Pausada'}
+                                                </span>
+                                              </span>
                                             ) : (
                                               <span className="bar-cycle-muted-chip" title={cycleUrgency.label}>
                                                 {cycleUrgency.state === 'rest_today'

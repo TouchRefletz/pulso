@@ -111,6 +111,8 @@ export function EisenhowerView({
                   items.map((node) => {
                     const theme = COLOR_THEMES[node.color];
                     const prog = getTaskProgress(node, nowAt);
+                    const continuousUrgency =
+                      node.kind === 'continuous' ? getContinuousCycleUrgency(node, nowAt) : null;
                     return (
                       <div
                         key={node.id}
@@ -147,7 +149,11 @@ export function EisenhowerView({
                         <div className="alt-card-meta tabular-nums">
                           <span className="alt-card-kind">
                             {node.kind === 'continuous' ? <Repeat size={10} /> : <Clock size={10} />}
-                            {node.kind === 'continuous' ? 'Contínua' : formatShortDateTime(node.endAt)}
+                            {node.kind === 'continuous'
+                              ? continuousUrgency?.state === 'paused' && continuousUrgency.pausedUntilDate
+                                ? `Pausada até ${continuousUrgency.pausedUntilDate.slice(8, 10)}/${continuousUrgency.pausedUntilDate.slice(5, 7)}`
+                                : 'Contínua'
+                              : formatShortDateTime(node.endAt)}
                           </span>
                           <span>{prog}%</span>
                         </div>

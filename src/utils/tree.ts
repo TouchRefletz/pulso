@@ -2,6 +2,7 @@ import type {
   ColorTheme,
   EnergyLevel,
   PatternStyle,
+  RecurrencePause,
   TaskKind,
   TaskMode,
   TaskNode,
@@ -264,9 +265,32 @@ function sanitizeImportedNode(raw: unknown): TaskNode | null {
     expanded: typeof obj.expanded === 'boolean' ? obj.expanded : undefined,
     isMilestone: typeof obj.isMilestone === 'boolean' ? obj.isMilestone : undefined,
     optional: typeof obj.optional === 'boolean' ? obj.optional : undefined,
+    indefinite: typeof obj.indefinite === 'boolean' ? obj.indefinite : undefined,
+    dailyTime: typeof obj.dailyTime === 'string' ? obj.dailyTime : undefined,
+    dailyEndTime: typeof obj.dailyEndTime === 'string' ? obj.dailyEndTime : undefined,
     recurrence: obj.recurrence && typeof obj.recurrence === 'object' ? (obj.recurrence as TaskNode['recurrence']) : undefined,
     completedDates: Array.isArray(obj.completedDates) ? (obj.completedDates as string[]) : undefined,
     restDates: Array.isArray(obj.restDates) ? (obj.restDates as string[]) : undefined,
+    pauseRanges: Array.isArray(obj.pauseRanges)
+      ? obj.pauseRanges.reduce<RecurrencePause[]>((acc, item) => {
+          if (!item || typeof item !== 'object') return acc;
+          const p = item as Record<string, unknown>;
+          if (
+            typeof p.id !== 'string' ||
+            !p.id.trim() ||
+            typeof p.startDate !== 'string' ||
+            typeof p.resumeDate !== 'string'
+          ) {
+            return acc;
+          }
+          const startDate = p.startDate.slice(0, 10);
+          const resumeDate = p.resumeDate.slice(0, 10);
+          if (startDate >= resumeDate) return acc;
+          const reason = typeof p.reason === 'string' && p.reason.trim() ? p.reason.trim() : undefined;
+          acc.push({ id: p.id, startDate, resumeDate, reason });
+          return acc;
+        }, [])
+      : undefined,
     targetValue: typeof obj.targetValue === 'number' ? obj.targetValue : undefined,
     currentValue: typeof obj.currentValue === 'number' ? obj.currentValue : undefined,
     unit: typeof obj.unit === 'string' ? obj.unit : undefined,

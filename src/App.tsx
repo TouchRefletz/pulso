@@ -36,7 +36,7 @@ import {
   toLocalISODate,
 } from './utils/time';
 import { COLOR_THEMES, getTaskProgress, isTaskOverdue, sortTasksList } from './utils/models';
-import { getContinuousCycleRange, toggleContinuousChildCheckin } from './utils/recurrence';
+import { getContinuousCycleRange, resumeRecurrenceNow, toggleContinuousChildCheckin } from './utils/recurrence';
 import {
   addChildToNode,
   cascadeDependentNodes,
@@ -263,6 +263,7 @@ export default function App() {
     nodeId: string;
     rect: AnchorRect;
     autoFocusTitle?: boolean;
+    openPauseEditor?: boolean;
   } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(
     null
@@ -507,7 +508,7 @@ export default function App() {
           if (t.kind === 'continuous') {
             if (t.reminder.firedAt?.slice(0, 10) === todayDate) return t;
             const cycle = getContinuousCycleRange(t, currentIso);
-            if (!cycle.isDueToday || cycle.isDoneToday || cycle.isRestToday) return t;
+            if (!cycle.isDueToday || cycle.isDoneToday || cycle.isRestToday || cycle.isPausedToday) return t;
             const timePart = t.dailyTime || t.startAt.slice(11, 16) || '09:00';
             const targetIso = `${todayDate}T${timePart}`;
             const targetMs =
@@ -1992,6 +1993,7 @@ export default function App() {
       {contextMenu && contextNode && (
         <ContextMenu
           node={contextNode}
+          nowAt={nowAt}
           x={contextMenu.x}
           y={contextMenu.y}
           mergeCandidates={contextMergeCandidates}
@@ -2004,6 +2006,25 @@ export default function App() {
           onDuplicate={handleDuplicateNode}
           onSplitBlocks={handleSplitBlocks}
           onReschedule={handleRescheduleNode}
+          onOpenPauseEditor={(id) =>
+            setActivePopover({
+              nodeId: id,
+              rect: {
+                left: contextMenu.x,
+                right: contextMenu.x,
+                top: contextMenu.y,
+                bottom: contextMenu.y,
+                clickX: contextMenu.x,
+              },
+              openPauseEditor: true,
+            })
+          }
+          onResumeRoutine={(id) => {
+            commitTasks((prev) =>
+              updateNodeById(prev, id, (n) => resumeRecurrenceNow(n, nowAt))
+            );
+            showToast('Rotina retomada');
+          }}
           onToggleKind={(id) =>
             commitTasks((prev) =>
               updateNodeById(prev, id, (n) => ({
@@ -2034,6 +2055,7 @@ export default function App() {
           nowAt={nowAt}
           anchorRect={activePopover.rect}
           autoFocusTitle={activePopover.autoFocusTitle}
+          initialPauseEditor={activePopover.openPauseEditor}
           isPulsing={pulseSession?.nodeId === activePopoverNode.id}
           onStartPulse={(id) => handleStartPulse(id)}
           onMoveOrder={handleMoveNodeOrder}

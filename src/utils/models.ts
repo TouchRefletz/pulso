@@ -458,13 +458,15 @@ export const STATUS_SPECS: Array<{
 ];
 
 export interface ContinuousCycleUrgency {
-  state: 'pending_today' | 'done_today' | 'rest_today' | 'not_due_today';
+  state: 'pending_today' | 'done_today' | 'rest_today' | 'paused' | 'not_due_today';
   urgency: number; // 0..1
   cycleRatio: number; // 0..1
   label: string;
   nextCycleLabel: string | null;
   doneAdvancedLabel?: string | null;
   targetCycleDate?: string;
+  pausedUntilDate?: string;
+  pauseReason?: string;
 }
 
 export function getContinuousCycleUrgency(
@@ -500,6 +502,26 @@ export function getContinuousCycleUrgency(
       nextCycleLabel,
       doneAdvancedLabel: null,
       targetCycleDate: cycle.targetCycleDate,
+    };
+  }
+
+  if (cycle.isPausedToday && cycle.activePause) {
+    const resumeDay = cycle.activePause.resumeDate.slice(0, 10);
+    const resumeLabel = formatShortWeekdayWithDate(resumeDay);
+    const reasonPart = cycle.activePause.reason ? ` · ${cycle.activePause.reason}` : '';
+    const label =
+      nextCycleLabel && nextIso !== resumeDay
+        ? `Pausada até ${resumeLabel}${reasonPart} · próx. ciclo: ${nextCycleLabel}`
+        : `Pausada até ${resumeLabel}${reasonPart} · streak preservado`;
+    return {
+      state: 'paused',
+      urgency: 0.04,
+      cycleRatio: 0,
+      label,
+      nextCycleLabel,
+      targetCycleDate: cycle.targetCycleDate,
+      pausedUntilDate: resumeDay,
+      pauseReason: cycle.activePause.reason,
     };
   }
 
@@ -618,7 +640,7 @@ export function getTaskPriorityTier(node: TaskNode, nowAt: string): TaskPriority
     if (node.pinned) return 'pinned';
     const cycle = getContinuousCycleUrgency(node, nowAt);
     if (cycle.state === 'pending_today') return 'critical';
-    if (cycle.state === 'not_due_today') return 'distant';
+    if (cycle.state === 'not_due_today' || cycle.state === 'paused') return 'distant';
     return 'done';
   }
 
@@ -655,6 +677,9 @@ export function computeTaskSortScore(node: TaskNode, nowAt: string): number {
     }
     if (cycle.state === 'done_today') {
       return -20 + prioBonus * 0.2;
+    }
+    if (cycle.state === 'paused') {
+      return -35 + prioBonus * 0.2;
     }
     return -30 + prioBonus * 0.2;
   }

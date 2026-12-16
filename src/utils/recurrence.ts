@@ -1,4 +1,4 @@
-import type { RecurrenceRule, TaskNode } from '../types';
+import type { RecurrencePause, RecurrenceRule, TaskNode } from '../types';
 import { addDays, addMinutes, diffMinutes, parseLocalDateTime, parseLocalISODate, toLocalISODate } from './time';
 
 const WEEKDAY_LABELS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
@@ -7,14 +7,146 @@ export function getDefaultRecurrence(): RecurrenceRule {
   return { freq: 'daily' };
 }
 
+export function normalizePauseRanges(ranges?: RecurrencePause[]): RecurrencePause[] {
+  if (!ranges || ranges.length === 0) return [];
+  const valid = ranges
+    .map((r) => ({
+      id: r.id,
+      startDate: r.startDate.slice(0, 10),
+      resumeDate: r.resumeDate.slice(0, 10),
+      reason: r.reason?.trim() ? r.reason.trim() : undefined,
+    }))
+    .filter((r) => Boolean(r.id) && r.startDate < r.resumeDate)
+    .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.resumeDate.localeCompare(b.resumeDate));
+
+  const merged: RecurrencePause[] = [];
+  for (const item of valid) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.resumeDate >= item.startDate) {
+      if (item.resumeDate > prev.resumeDate) {
+        prev.resumeDate = item.resumeDate;
+      }
+      if (item.reason) {
+        prev.reason = item.reason;
+      }
+    } else {
+      merged.push({ ...item });
+    }
+  }
+  return merged;
+}
+
+export function isDatePausedInRanges(dateIso: string, pauseRanges?: RecurrencePause[]): boolean {
+  if (!pauseRanges || pauseRanges.length === 0) return false;
+  const day = dateIso.slice(0, 10);
+  return pauseRanges.some((p) => p.startDate.slice(0, 10) <= day && day < p.resumeDate.slice(0, 10));
+}
+
+export function getActivePauseForDate(node: TaskNode, dateIso: string): RecurrencePause | null {
+  const day = dateIso.slice(0, 10);
+  for (const p of node.pauseRanges ?? []) {
+    const s = p.startDate.slice(0, 10);
+    const r = p.resumeDate.slice(0, 10);
+    if (s <= day && day < r) return p;
+  }
+  return null;
+}
+
+export function isDatePaused(node: TaskNode, dateIso: string): boolean {
+  return isDatePausedInRanges(dateIso, node.pauseRanges);
+}
+
+export function getUpcomingPauses(node: TaskNode, fromDateIso: string): RecurrencePause[] {
+  const fromDay = fromDateIso.slice(0, 10);
+  return normalizePauseRanges(node.pauseRanges).filter((p) => p.startDate > fromDay);
+}
+
+export function pauseRecurrenceUntil(
+  node: TaskNode,
+  startDateIso: string,
+  resumeDateIso: string,
+  reason?: string
+): TaskNode {
+  const startDay = startDateIso.slice(0, 10);
+  const resumeDay = resumeDateIso.slice(0, 10);
+  if (resumeDay <= startDay) return node;
+  const cleanReason = reason?.trim() ? reason.trim() : undefined;
+  const nextPause: RecurrencePause = {
+    id: `pause-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    startDate: startDay,
+    resumeDate: resumeDay,
+    reason: cleanReason,
+  };
+  const merged = normalizePauseRanges([...(node.pauseRanges ?? []), nextPause]);
+  return {
+    ...node,
+    pauseRanges: merged.length > 0 ? merged : undefined,
+  };
+}
+
+export function updateRecurrencePause(
+  node: TaskNode,
+  pauseId: string,
+  startDateIso: string,
+  resumeDateIso: string,
+  reason?: string
+): TaskNode {
+  const startDay = startDateIso.slice(0, 10);
+  const resumeDay = resumeDateIso.slice(0, 10);
+  if (resumeDay <= startDay) return node;
+  const cleanReason = reason?.trim() ? reason.trim() : undefined;
+  const replaced = (node.pauseRanges ?? []).map((p) =>
+    p.id === pauseId
+      ? { ...p, startDate: startDay, resumeDate: resumeDay, reason: cleanReason }
+      : p
+  );
+  const merged = normalizePauseRanges(replaced);
+  return {
+    ...node,
+    pauseRanges: merged.length > 0 ? merged : undefined,
+  };
+}
+
+export function resumeRecurrenceNow(node: TaskNode, nowAt: string): TaskNode {
+  const today = nowAt.slice(0, 10);
+  const nextRanges: RecurrencePause[] = [];
+  for (const p of node.pauseRanges ?? []) {
+    const s = p.startDate.slice(0, 10);
+    const r = p.resumeDate.slice(0, 10);
+    if (s <= today && today < r) {
+      if (s < today) {
+        nextRanges.push({ ...p, resumeDate: today });
+      }
+    } else {
+      nextRanges.push(p);
+    }
+  }
+  const normalized = normalizePauseRanges(nextRanges);
+  return {
+    ...node,
+    pauseRanges: normalized.length > 0 ? normalized : undefined,
+  };
+}
+
+export function removeRecurrencePause(node: TaskNode, pauseId: string): TaskNode {
+  const nextRanges = (node.pauseRanges ?? []).filter((p) => p.id !== pauseId);
+  return {
+    ...node,
+    pauseRanges: nextRanges.length > 0 ? nextRanges : undefined,
+  };
+}
+
 export function isDateScheduledForRecurrence(
   dateIso: string,
   startIso: string,
-  rule?: RecurrenceRule
+  rule?: RecurrenceRule,
+  pauseRanges?: RecurrencePause[]
 ): boolean {
-  if (dateIso < startIso.slice(0, 10)) return false;
+  const day = dateIso.slice(0, 10);
+  if (day < startIso.slice(0, 10)) return false;
+  if (isDatePausedInRanges(day, pauseRanges)) return false;
   const r = rule ?? { freq: 'daily' };
-  const d = parseLocalISODate(dateIso);
+  const d = parseLocalISODate(day);
   const startD = parseLocalISODate(startIso.slice(0, 10));
   const dayOfWeek = d.getDay();
 
@@ -46,14 +178,15 @@ export function getScheduledDatesInRange(
   startDateIso: string,
   endDateIso: string,
   taskStartAt: string,
-  rule?: RecurrenceRule
+  rule?: RecurrenceRule,
+  pauseRanges?: RecurrencePause[]
 ): string[] {
   const out: string[] = [];
   let cursor = startDateIso.slice(0, 10);
   const end = endDateIso.slice(0, 10);
   let guard = 0;
   while (cursor <= end && guard < 400) {
-    if (isDateScheduledForRecurrence(cursor, taskStartAt, rule)) {
+    if (isDateScheduledForRecurrence(cursor, taskStartAt, rule, pauseRanges)) {
       out.push(cursor);
     }
     cursor = addDays(`${cursor}T00:00`, 1).slice(0, 10);
@@ -108,8 +241,13 @@ export function formatShortWeekdayWithDate(dateIso: string): string {
 export function getNextCalendarScheduledDate(node: TaskNode, afterDateIso: string): string | null {
   const baseDay = afterDateIso.slice(0, 10);
   let cursor = addDays(`${baseDay}T00:00`, 1).slice(0, 10);
-  for (let i = 0; i < 120; i++) {
-    if (isDateScheduledForRecurrence(cursor, node.startAt, node.recurrence)) {
+  for (let i = 0; i < 400; i++) {
+    const activePause = getActivePauseForDate(node, cursor);
+    if (activePause) {
+      cursor = activePause.resumeDate.slice(0, 10);
+      continue;
+    }
+    if (isDateScheduledForRecurrence(cursor, node.startAt, node.recurrence, node.pauseRanges)) {
       return cursor;
     }
     cursor = addDays(`${cursor}T00:00`, 1).slice(0, 10);
@@ -122,9 +260,14 @@ export function getNextScheduledDate(node: TaskNode, afterDateIso: string): stri
   const completed = new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
   const rest = new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
   let cursor = addDays(`${baseDay}T00:00`, 1).slice(0, 10);
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 400; i++) {
+    const activePause = getActivePauseForDate(node, cursor);
+    if (activePause) {
+      cursor = activePause.resumeDate.slice(0, 10);
+      continue;
+    }
     if (
-      isDateScheduledForRecurrence(cursor, node.startAt, node.recurrence) &&
+      isDateScheduledForRecurrence(cursor, node.startAt, node.recurrence, node.pauseRanges) &&
       !completed.has(cursor) &&
       !rest.has(cursor)
     ) {
@@ -140,8 +283,11 @@ export function resolveEffectiveCycleDate(
   dateIso: string
 ): { targetDate: string; isAdvanced: boolean } {
   const day = dateIso.slice(0, 10);
+  if (isDatePaused(node, day)) {
+    return { targetDate: day, isAdvanced: false };
+  }
   const rule = node.recurrence ?? { freq: 'daily' };
-  if (isDateScheduledForRecurrence(day, node.startAt, rule)) {
+  if (isDateScheduledForRecurrence(day, node.startAt, rule, node.pauseRanges)) {
     return { targetDate: day, isAdvanced: false };
   }
   const nextCalendar = getNextCalendarScheduledDate(node, day);
@@ -330,7 +476,7 @@ export interface StreakStats {
   totalCheckins: number;
   consistency30d: number; // 0..100
   scheduled30dCount: number;
-  last90Days: Array<{ date: string; state: 'done' | 'rest' | 'missed' | 'unscheduled' }>;
+  last90Days: Array<{ date: string; state: 'done' | 'rest' | 'paused' | 'missed' | 'unscheduled' }>;
 }
 
 export function computeStreakStats(node: TaskNode, todayIso: string): StreakStats {
@@ -354,6 +500,8 @@ export function computeStreakStats(node: TaskNode, todayIso: string): StreakStat
 
     if (completedSet.has(iso)) {
       last90Days.push({ date: iso, state: 'done' });
+    } else if (isDatePaused(node, iso)) {
+      last90Days.push({ date: iso, state: 'paused' });
     } else if (restSet.has(iso)) {
       last90Days.push({ date: iso, state: 'rest' });
     } else if (isDateScheduledForRecurrence(iso, node.startAt, rule)) {
@@ -371,7 +519,7 @@ export function computeStreakStats(node: TaskNode, todayIso: string): StreakStat
     if (item.state === 'done') {
       currentStreak++;
       startedCounting = true;
-    } else if (item.state === 'rest' || item.state === 'unscheduled') {
+    } else if (item.state === 'rest' || item.state === 'paused' || item.state === 'unscheduled') {
       continue;
     } else if (!startedCounting && item.date === today) {
       // Today still open
@@ -397,7 +545,11 @@ export function computeStreakStats(node: TaskNode, todayIso: string): StreakStat
   const last30 = last90Days.slice(-30);
   let scheduledCount = 0;
   let doneCount = 0;
+  let activeDays30 = 0;
   for (const item of last30) {
+    if (item.date >= startDay && item.state !== 'paused') {
+      activeDays30++;
+    }
     if (item.state === 'done') {
       scheduledCount++;
       doneCount++;
@@ -407,10 +559,14 @@ export function computeStreakStats(node: TaskNode, todayIso: string): StreakStat
   }
   const consistency30d =
     rule.freq === 'times_per_week'
-      ? Math.min(
-          100,
-          Math.round((doneCount / Math.max(1, (rule.timesPerWeek ?? 3) * 4)) * 100)
-        )
+      ? activeDays30 === 0
+        ? doneCount > 0
+          ? 100
+          : 0
+        : Math.min(
+            100,
+            Math.round((doneCount / Math.max(1, ((rule.timesPerWeek ?? 3) * activeDays30) / 7)) * 100)
+          )
       : scheduledCount === 0
       ? 0
       : Math.round((doneCount / scheduledCount) * 100);
@@ -455,6 +611,8 @@ export function getContinuousCycleRange(node: TaskNode, nowAt: string): {
   isDueToday: boolean;
   isDoneToday: boolean;
   isRestToday: boolean;
+  isPausedToday: boolean;
+  activePause: RecurrencePause | null;
   targetCycleDate: string;
   isAdvancedCycle: boolean;
   isDoneForCycle: boolean;
@@ -463,7 +621,11 @@ export function getContinuousCycleRange(node: TaskNode, nowAt: string): {
   const today = nowAt.slice(0, 10);
   const completed = new Set((node.completedDates ?? []).map((d) => d.slice(0, 10)));
   const rest = new Set((node.restDates ?? []).map((d) => d.slice(0, 10)));
-  const isDueToday = isDateScheduledForRecurrence(today, node.startAt, node.recurrence);
+  const activePause = getActivePauseForDate(node, today);
+  const isPausedToday = Boolean(activePause);
+  const isDueToday =
+    !isPausedToday &&
+    isDateScheduledForRecurrence(today, node.startAt, node.recurrence, node.pauseRanges);
   const { targetDate: targetCycleDate, isAdvanced: isAdvancedCycle } = resolveEffectiveCycleDate(
     node,
     nowAt
@@ -474,6 +636,8 @@ export function getContinuousCycleRange(node: TaskNode, nowAt: string): {
     isDueToday,
     isDoneToday: completed.has(today) || (isAdvancedCycle && isDoneForCycle),
     isRestToday: rest.has(today) || (isAdvancedCycle && isRestForCycle),
+    isPausedToday,
+    activePause,
     targetCycleDate,
     isAdvancedCycle,
     isDoneForCycle,
@@ -519,7 +683,7 @@ export interface HabitCycleItem {
   label: string;
   subLabel?: string;
   isCurrent: boolean;
-  state: 'done' | 'rest' | 'missed' | 'upcoming' | 'unscheduled';
+  state: 'done' | 'rest' | 'paused' | 'missed' | 'upcoming' | 'unscheduled';
 }
 
 export function getHabitCycleStrip(
@@ -539,6 +703,7 @@ export function getHabitCycleStrip(
 
   const evalCellState = (dateIso: string): HabitCycleItem['state'] => {
     if (completedSet.has(dateIso)) return 'done';
+    if (isDatePaused(node, dateIso)) return 'paused';
     if (restSet.has(dateIso)) return 'rest';
     if (dateIso > today) return 'upcoming';
     if (dateIso < startDay) return 'unscheduled';
@@ -589,14 +754,14 @@ export function getHabitCycleStrip(
             }
             return out;
           })()
-        : getScheduledDatesInRange(windowStart, windowEnd, node.startAt, rule);
+        : getScheduledDatesInRange(windowStart, windowEnd, node.startAt, rule, node.pauseRanges);
 
     const pastOrToday = allDates.filter((d) => d <= today).slice(-3);
     const future = allDates.filter((d) => d > today).slice(0, 8 - pastOrToday.length);
     const picked = [...pastOrToday, ...future].slice(0, 8);
-    if (picked.length === 0 && future.length === 0) {
+    if (future.length === 0) {
       const next = getNextCalendarScheduledDate(node, today);
-      if (next) picked.push(next);
+      if (next && !picked.includes(next)) picked.push(next);
     }
 
     return {
@@ -665,12 +830,27 @@ export function getContinuousTimelineProgressSegments(
 
   const segments: ContinuousProgressSegment[] = [];
 
-  // 1. Cobertura concluída: do início até a próxima ocorrência programada após a última vez concluída
+  // 1. Cobertura concluída: do início até a próxima ocorrência programada após a última vez concluída (sem invadir dias pausados)
   if (lastDoneDate) {
     const nextDueDate = getNextScheduledDate(node, lastDoneDate);
-    const completedEndIso = nextDueDate
+    let completedEndIso = nextDueDate
       ? `${nextDueDate}T00:00`
       : addDays(`${lastDoneDate}T00:00`, 1);
+    const dayAfterLastDone = addDays(`${lastDoneDate}T00:00`, 1).slice(0, 10);
+    if (isDatePaused(node, dayAfterLastDone)) {
+      const dayAfterIso = `${dayAfterLastDone}T00:00`;
+      if (dayAfterIso < completedEndIso) completedEndIso = dayAfterIso;
+    } else {
+      for (const p of node.pauseRanges ?? []) {
+        const pStart = p.startDate.slice(0, 10);
+        if (pStart > lastDoneDate) {
+          const pStartIso = `${pStart}T00:00`;
+          if (pStartIso < completedEndIso) {
+            completedEndIso = pStartIso;
+          }
+        }
+      }
+    }
     const clampedEnd = diffMinutes(completedEndIso, endAt) > 0 ? completedEndIso : endAt;
     if (diffMinutes(startAt, clampedEnd) > 0) {
       segments.push({
@@ -681,8 +861,8 @@ export function getContinuousTimelineProgressSegments(
     }
   }
 
-  // 2. Progresso em andamento hoje: restrito apenas ao dia atual enquanto o ciclo de hoje não foi finalizado
-  if (!isDoneToday) {
+  // 2. Progresso em andamento hoje: restrito apenas ao dia atual enquanto o ciclo de hoje não foi finalizado e não está pausado
+  if (!isDoneToday && !isDatePaused(node, todayIso)) {
     let todayProgressRatio = 0;
 
     if (node.mode === 'checklist' && node.children.length > 0) {

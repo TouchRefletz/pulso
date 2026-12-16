@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { AnchorRect, TaskNode } from '../../types';
 import { COLOR_THEMES } from '../../utils/models';
+import { isDatePaused } from '../../utils/recurrence';
 import { formatMonthYear, isSameLocalDay, toLocalISODate } from '../../utils/time';
 
 interface CalendarViewProps {
@@ -98,9 +99,14 @@ export function CalendarView({
 
         <div className="cal-days-grid">
           {cells.map((cell) => {
-            const dayTasks = visibleTasks.filter(
-              (t) => t.startAt.slice(0, 10) <= cell.iso && t.endAt.slice(0, 10) >= cell.iso
-            );
+            const dayTasks = visibleTasks.filter((t) => {
+              if (t.startAt.slice(0, 10) > cell.iso) return false;
+              if (t.kind === 'continuous') {
+                if (!t.indefinite && t.endAt.slice(0, 10) < cell.iso) return false;
+                return !isDatePaused(t, cell.iso);
+              }
+              return t.endAt.slice(0, 10) >= cell.iso;
+            });
             return (
               <div
                 key={cell.iso}
